@@ -1,16 +1,76 @@
+from django.conf import settings
 from django.contrib import admin, messages
-from django.urls import reverse
+from django.shortcuts import redirect, render
+from django.urls import path, reverse
 from django.utils.html import format_html
 
-from . import pa, services
-from .models import Account, Video
+from . import cronjob_service, pa, pa_provisioner, services
+from .models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, Video
 
 
 @admin.register(Account)
 class AccountAdmin(admin.ModelAdmin):
-    list_display = ["username", "region", "enabled", "quota_mb", "used_mb", "last_status"]
-    list_editable = ["enabled", "quota_mb"]
-    actions = ["deploy", "update", "check_health"]
+    list_display = [
+        "username",
+        "region",
+        "enabled",
+        "quota_mb",
+        "used_mb",
+        "reload_interval_days",
+        "auto_created",
+        "last_reload_at",
+        "last_status",
+    ]
+    list_editable = ["enabled", "quota_mb", "reload_interval_days"]
+    actions = [
+        "deploy",
+        "update",
+        "check_health",
+        "reload_now",
+        "setup_cron_weekly",
+        "setup_cron_biweekly",
+    ]
+
+    def get_urls(self):
+        custom = [
+            path(
+                "auto-create/",
+                self.admin_site.admin_view(self.auto_create_view),
+                name="videos_account_auto_create",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def auto_create_view(self, request):
+        if request.method == "POST":
+            title = request.POST.get("title", "video")
+            count = min(max(int(request.POST.get("count", 1)), 1), 10)
+            quota_mb = int(request.POST.get("quota_mb", settings.PA_AUTO_QUOTA_MB))
+            password = request.POST.get("password") or settings.PA_DEFAULT_PASSWORD
+            interval_days = int(request.POST.get("interval_days", 7))
+            setup_cron = request.POST.get("setup_cron") == "on"
+
+            job = pa_provisioner.provision_accounts_in_background(
+                title=title,
+                count=count,
+                quota_mb=quota_mb,
+                password=password,
+                interval_days=interval_days,
+                setup_cron=setup_cron,
+            )
+            self.message_user(
+                request,
+                f"{count} ta akkaunt fonda parallel yaratilmoqda (Job #{job.pk}). Sahifani yangilab holatni kuzating.",
+                messages.SUCCESS,
+            )
+            return redirect("admin:videos_provisionjob_changelist")
+
+        context = {
+            **self.admin_site.each_context(request),
+            "default_quota_mb": settings.PA_AUTO_QUOTA_MB,
+            "default_password": settings.PA_DEFAULT_PASSWORD,
+        }
+        return render(request, "admin/videos/account/auto_create.html", context)
 
     @admin.display(description="Band (MB)")
     def used_mb(self, obj):
@@ -50,6 +110,85 @@ class AccountAdmin(admin.ModelAdmin):
                 account.last_status = f"ishlamayapti: {exc}"[:255]
             account.save(update_fields=["last_status"])
 
+    @admin.action(description="Hozir reload qilish")
+    def reload_now(self, request, queryset):
+        for account in queryset:
+            try:
+                pa.reload_node(account)
+                account.last_status = "reload OK"
+            except Exception as exc:
+                account.last_status = f"reload xato: {exc}"[:255]
+                self.message_user(request, account.last_status, messages.ERROR)
+            account.save(update_fields=["last_status"])
+
+    def _setup_cron(self, request, queryset, interval_days):
+        for account in queryset:
+            try:
+                cronjob_service.setup_autoreload_for_account(account, interval_days=interval_days)
+                account.last_status = f"CronJob OK ({interval_days} kun)"
+            except Exception as exc:
+                account.last_status = f"CronJob xato: {exc}"[:255]
+                self.message_user(request, account.last_status, messages.ERROR)
+            account.save(update_fields=["last_status"])
+
+    @admin.action(description="Cron-job.org avto-reload ulash (har 1 haftada)")
+    def setup_cron_weekly(self, request, queryset):
+        self._setup_cron(request, queryset, 7)
+
+    @admin.action(description="Cron-job.org avto-reload ulash (har 2 haftada)")
+    def setup_cron_biweekly(self, request, queryset):
+        self._setup_cron(request, queryset, 14)
+
+
+@admin.register(CronJobAccount)
+class CronJobAccountAdmin(admin.ModelAdmin):
+    list_display = ["name", "is_active", "jobs_usage", "max_jobs", "created_at"]
+    list_editable = ["is_active", "max_jobs"]
+
+    @admin.display(description="Band joblar")
+    def jobs_usage(self, obj):
+        return f"{obj.active_jobs_count()} / {obj.max_jobs}"
+
+
+@admin.register(AutoReloadJob)
+class AutoReloadJobAdmin(admin.ModelAdmin):
+    list_display = ["account", "cron_account", "interval_days", "job_id", "enabled", "last_synced_at"]
+    list_filter = ["interval_days", "enabled", "cron_account"]
+    actions = ["sync_jobs", "delete_remote_jobs"]
+
+    @admin.action(description="Cron-job.org bilan qayta sinxronlash")
+    def sync_jobs(self, request, queryset):
+        for job in queryset.select_related("account"):
+            try:
+                cronjob_service.setup_autoreload_for_account(job.account, interval_days=job.interval_days)
+            except Exception as exc:
+                self.message_user(request, f"{job.account.username}: {exc}", messages.ERROR)
+
+    @admin.action(description="Cron-job.org dan o'chirish")
+    def delete_remote_jobs(self, request, queryset):
+        for job in queryset.select_related("cron_account"):
+            try:
+                cronjob_service.delete_remote_job(job.cron_account, job.job_id)
+                job.enabled = False
+                job.job_id = None
+                job.save(update_fields=["enabled", "job_id"])
+            except Exception as exc:
+                self.message_user(request, f"{job}: {exc}", messages.ERROR)
+
+
+@admin.register(ProvisionJob)
+class ProvisionJobAdmin(admin.ModelAdmin):
+    list_display = ["id", "title", "progress", "status", "short_log", "created_at"]
+    readonly_fields = ["title", "total", "done", "status", "log", "created_at"]
+
+    @admin.display(description="Jarayon")
+    def progress(self, obj):
+        return f"{obj.done}/{obj.total}"
+
+    @admin.display(description="Natija")
+    def short_log(self, obj):
+        return obj.log[:120]
+
 
 @admin.register(Video)
 class VideoAdmin(admin.ModelAdmin):
@@ -63,12 +202,20 @@ class VideoAdmin(admin.ModelAdmin):
             return "-"
         return format_html('<a href="{}" target="_blank">ochish</a>', reverse("watch", args=[obj.uid]))
 
-    @admin.display(description="Xato")
+    @admin.display(description="Izoh / xato")
     def short_log(self, obj):
         return obj.log[:120]
 
     @admin.action(description="Bo'lish va akkauntlarga yuklash")
     def process(self, request, queryset):
+        if not settings.PROCESSING_ENABLED:
+            self.message_user(
+                request,
+                "Bu serverda video bo'lish/yuklash o'chirilgan (PROCESSING_ENABLED=0). "
+                "Uni o'z kompyuteringizda bajaring: python manage.py process_video --id <id>",
+                messages.ERROR,
+            )
+            return
         for video in queryset.exclude(status="processing"):
             services.process_in_background(video.pk)
         self.message_user(request, "Jarayon fonda boshlandi. Holatni ko'rish uchun sahifani yangilang.")

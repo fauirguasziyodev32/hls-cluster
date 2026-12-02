@@ -3,15 +3,20 @@ import time
 
 import requests
 from django.conf import settings
+from django.utils import timezone
 
 
 class PAError(Exception):
     pass
 
 
+def _clean_token(value):
+    return "".join(ch for ch in (value or "").strip() if ch.isascii() and not ch.isspace())
+
+
 def _request(account, method, path, ok=(200, 201, 204), **kwargs):
-    url = f"https://{account.api_host}/api/v0/user/{account.username}{path}"
-    headers = {"Authorization": f"Token {account.api_token}"}
+    url = f"https://{account.api_host}/api/v0/user/{account.username.strip()}{path}"
+    headers = {"Authorization": f"Token {_clean_token(account.api_token)}"}
     for attempt in range(8):
         try:
             resp = requests.request(method, url, headers=headers, timeout=180, **kwargs)
@@ -43,23 +48,34 @@ def delete_file(account, remote_path):
 
 
 WSGI_TEMPLATE = """import os
+import shutil
 import subprocess
 import sys
 
 REPO = {repo!r}
-if not os.path.isdir(REPO):
-    # Birinchi ishga tushishda kodni GitHub'dan oladi.
-    subprocess.run(["git", "clone", {url!r}, REPO], check=True)
+URL = {url!r}
+
+
+def _origin():
+    r = subprocess.run(["git", "-C", REPO, "remote", "get-url", "origin"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+# Kod yo'q yoki boshqa repodan olingan bo'lsa (masalan, NODE_REPO_URL o'zgargan), qaytadan clone qiladi.
+if not os.path.isfile(REPO + "/flask_app.py") or _origin() != URL:
+    shutil.rmtree(REPO, ignore_errors=True)
+    subprocess.run(["git", "clone", URL, REPO], check=True)
 
 os.environ["NODE_SECRET"] = {secret!r}
-node_dir = REPO + "/node" if os.path.isdir(REPO + "/node") else REPO
-sys.path.insert(0, node_dir)
+sys.path.insert(0, REPO)
 from flask_app import app as application
 """
 
 
 def reload_node(account):
     _request(account, "POST", f"/webapps/{account.domain}/reload/")
+    account.last_reload_at = timezone.now()
+    account.save(update_fields=["last_reload_at"])
 
 
 def deploy_node(account):

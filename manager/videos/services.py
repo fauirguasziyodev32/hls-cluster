@@ -1,4 +1,5 @@
 """Videoni HLS segmentlarga bo'lish, akkauntlarga taqsimlash va yuklash."""
+import json
 import math
 import shutil
 import subprocess
@@ -9,8 +10,8 @@ from pathlib import Path
 from django.conf import settings
 from django.db import close_old_connections, transaction
 
-from . import pa
-from .models import Account, Segment, Video
+from . import cronjob_service, pa, pa_provisioner
+from .models import Account, CronJobAccount, Segment, Video
 
 
 class ProcessError(Exception):
@@ -19,6 +20,78 @@ class ProcessError(Exception):
 
 def workdir(video):
     return Path(settings.HLS_WORK_DIR) / video.uid
+
+
+# Brauzerlar (hls.js) MPEG-TS ichida shularni o'ynata oladi; qolgani qayta kodlanadi.
+VIDEO_OK = {"h264"}
+PIX_OK = {"yuv420p", "yuvj420p"}
+AUDIO_OK = {"aac", "mp3"}
+
+
+def probe(src):
+    """ffprobe bilan birinchi video va audio oqim ma'lumotini qaytaradi."""
+    cmd = [settings.FFPROBE_BIN, "-v", "error", "-show_streams", "-of", "json", src]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ProcessError(f"ffprobe faylni o'qiy olmadi:\n{result.stderr[-1000:]}")
+    streams = json.loads(result.stdout or "{}").get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if not video:
+        raise ProcessError("Faylda video oqim topilmadi")
+    return video, audio
+
+
+def _rotation(stream):
+    """Telefon videolaridagi burilish belgisi (gradus). Nusxalashda u yo'qoladi."""
+    for side in stream.get("side_data_list", []):
+        if "rotation" in side:
+            return int(float(side["rotation"])) % 360
+    return int(float(stream.get("tags", {}).get("rotate", 0) or 0)) % 360
+
+
+def codec_args(src, seconds, force=False):
+    """Har bir oqim uchun alohida qaror: mos bo'lsa nusxalaydi, bo'lmasa qayta kodlaydi.
+
+    (ffmpeg argumentlari, tushuntirish matni) qaytaradi.
+    """
+    video, audio = probe(src)
+    reasons = []
+
+    why_video = None
+    if force:
+        why_video = "transcode belgilangan"
+    elif video.get("codec_name") not in VIDEO_OK:
+        why_video = f"video kodek {video.get('codec_name')}"
+    elif video.get("pix_fmt") not in PIX_OK:
+        why_video = f"piksel formati {video.get('pix_fmt')}"
+    elif _rotation(video):
+        why_video = f"video {_rotation(video)} gradusga burilgan"
+
+    if why_video:
+        reasons.append(why_video)
+        args = [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-force_key_frames", f"expr:gte(t,n_forced*{seconds})",
+        ]
+    else:
+        args = ["-c:v", "copy"]
+
+    if audio:
+        why_audio = None
+        if force:
+            why_audio = "" if why_video else "transcode belgilangan"
+        elif audio.get("codec_name") not in AUDIO_OK:
+            why_audio = f"audio kodek {audio.get('codec_name')}"
+        if why_audio is not None:
+            if why_audio:
+                reasons.append(why_audio)
+            args += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
+        else:
+            args += ["-c:a", "copy"]
+
+    note = f"Qayta kodlandi: {', '.join(reasons)}" if reasons else ""
+    return args, note
 
 
 def split(video):
@@ -32,14 +105,8 @@ def split(video):
     out.mkdir(parents=True)
     seconds = settings.HLS_SEGMENT_SECONDS
 
-    if video.transcode:
-        codec = [
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-force_key_frames", f"expr:gte(t,n_forced*{seconds})",
-            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-        ]
-    else:
-        codec = ["-c", "copy"]  # qayta kodlamaydi: tez, lekin manba H.264/AAC bo'lishi kerak
+    codec, note = codec_args(src, seconds, force=video.transcode)
+    video.log = note
 
     cmd = [
         settings.FFMPEG_BIN, "-y", "-loglevel", "error", "-i", src,
@@ -72,20 +139,47 @@ def split(video):
         Segment.objects.bulk_create(segments)
 
 
+def _auto_provision_account(video):
+    """Video hajmi uchun yangi PythonAnywhere akkaunt ochadi va cronjob ulaydi."""
+    account = pa_provisioner.provision_account(
+        video_title=video.title,
+        quota_mb=settings.PA_AUTO_QUOTA_MB,
+        deploy=True,
+    )
+    if settings.AUTO_SETUP_CRONJOB and CronJobAccount.objects.filter(is_active=True).exists():
+        try:
+            cronjob_service.setup_autoreload_for_account(account, interval_days=account.reload_interval_days)
+        except Exception as exc:
+            account.last_status = f"Deploy OK, cronjob xato: {exc}"[:255]
+            account.save(update_fields=["last_status"])
+    return account
+
+
 def allocate(video):
-    """Segmentlarni ketma-ket akkauntlarga joylaydi: birinchisi to'lsa, keyingisiga o'tadi."""
+    """Segmentlarni ketma-ket akkauntlarga joylaydi; joy yetmasa avtomatik yangi akkaunt ochadi."""
     accounts = list(Account.objects.filter(enabled=True))
-    free = {a.id: a.quota_bytes - a.used_bytes() for a in accounts}
+    free = {a.id: max(0, a.quota_bytes - a.used_bytes()) for a in accounts}
     pending = list(video.segments.filter(account__isnull=True))
+    created_count = 0
     i = 0
+
     for seg in pending:
         while i < len(accounts) and free[accounts[i].id] < seg.size:
             i += 1
-        if i >= len(accounts):
-            need = sum(s.size for s in pending) / 1024 / 1024
-            raise ProcessError(
-                f"Joy yetmadi: video uchun {need:.0f} MB kerak. Akkaunt qo'shing yoki quota_mb ni oshiring."
-            )
+        while i >= len(accounts):
+            if not settings.PA_AUTO_CREATE_ACCOUNTS or created_count >= settings.PA_MAX_AUTO_ACCOUNTS_PER_VIDEO:
+                need = sum(s.size for s in pending) / 1024 / 1024
+                raise ProcessError(
+                    f"Joy yetmadi: video uchun {need:.0f} MB kerak. Akkaunt qo'shing yoki quota_mb ni oshiring."
+                )
+            new_account = _auto_provision_account(video)
+            created_count += 1
+            accounts.append(new_account)
+            free[new_account.id] = new_account.quota_bytes
+            if free[new_account.id] < seg.size:
+                raise ProcessError(
+                    f"Yangi akkaunt ({new_account.quota_mb} MB) segment ({seg.size / 1024 / 1024:.1f} MB) uchun kichik."
+                )
         seg.account = accounts[i]
         free[accounts[i].id] -= seg.size
     Segment.objects.bulk_update(pending, ["account"])

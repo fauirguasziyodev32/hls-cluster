@@ -1,0 +1,44 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+<div id="content-main">
+  <h1>PythonAnywhere Avtomatik Akkaunt Yaratish</h1>
+  <p>Vaqtinchalik email orqali akkaunt ochiladi, API token olinadi va Flask node avtomatik deploy qilinadi.</p>
+  <form method="post">
+    {% csrf_token %}
+    <fieldset class="module aligned">
+      <div class="form-row">
+        <label for="id_title">Video / Loyiha nomi (username uchun):</label>
+        <input type="text" name="title" id="id_title" value="video" required>
+      </div>
+      <div class="form-row">
+        <label for="id_count">Nechta akkaunt ochilsin:</label>
+        <input type="number" name="count" id="id_count" value="1" min="1" max="10" required>
+      </div>
+      <div class="form-row">
+        <label for="id_quota_mb">Har bir akkaunt hajmi (MB):</label>
+        <input type="number" name="quota_mb" id="id_quota_mb" value="{{ default_quota_mb }}" min="50" max="500" required>
+      </div>
+      <div class="form-row">
+        <label for="id_password">Parol:</label>
+        <input type="text" name="password" id="id_password" value="{{ default_password }}" required>
+      </div>
+      <div class="form-row">
+        <label for="id_interval_days">Auto-reload davri:</label>
+        <select name="interval_days" id="id_interval_days">
+          <option value="7" selected>Har 1 haftada (7 kun)</option>
+          <option value="14">Har 2 haftada (14 kun)</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label for="id_setup_cron">Cron-job.org ga ulash:</label>
+        <input type="checkbox" name="setup_cron" id="id_setup_cron" checked>
+      </div>
+    </fieldset>
+    <div class="submit-row">
+      <input type="submit" value="Yaratish va Deploy qilish" class="default">
+      <a href="{% url 'admin:videos_account_changelist' %}" class="button cancel-link">Bekor qilish</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

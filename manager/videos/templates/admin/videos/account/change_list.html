@@ -1,0 +1,11 @@
+{% extends "admin/change_list.html" %}
+{% load i18n %}
+
+{% block object-tools-items %}
+  <li>
+    <a href="{% url 'admin:videos_account_auto_create' %}" class="addlink">
+      Avto-akkaunt yaratish
+    </a>
+  </li>
+  {{ block.super }}
+{% endblock %}

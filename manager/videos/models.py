@@ -17,12 +17,20 @@ class Account(models.Model):
     """Bitta PythonAnywhere akkaunti = bitta HLS node."""
 
     REGIONS = [("us", "www.pythonanywhere.com"), ("eu", "eu.pythonanywhere.com")]
+    RELOAD_INTERVALS = [(7, "Har 1 haftada"), (14, "Har 2 haftada")]
 
     username = models.CharField(max_length=64, unique=True)
+    email = models.EmailField(blank=True, default="", help_text="Ro'yxatdan o'tishda ishlatilgan email")
+    password = models.CharField(max_length=128, blank=True, default="", help_text="PythonAnywhere paroli")
     api_token = models.CharField(max_length=128, help_text="Account -> API token sahifasidan")
     region = models.CharField(max_length=2, choices=REGIONS, default="us")
     quota_mb = models.PositiveIntegerField(default=100, help_text="Shu akkauntga video uchun ajratilgan joy")
     enabled = models.BooleanField(default=True)
+    auto_created = models.BooleanField(default=False, editable=False)
+    reload_interval_days = models.PositiveIntegerField(
+        default=7, choices=RELOAD_INTERVALS, help_text="Avtomatik reload davri (kun)"
+    )
+    last_reload_at = models.DateTimeField(null=True, blank=True)
     node_url = models.URLField(blank=True, help_text="Bo'sh qoldirsangiz https://<username>.pythonanywhere.com")
     node_secret = models.CharField(max_length=64, default=new_secret, editable=False)
     last_status = models.CharField(max_length=255, blank=True, editable=False)
@@ -32,6 +40,11 @@ class Account(models.Model):
 
     def __str__(self):
         return self.username
+
+    def save(self, *args, **kwargs):
+        self.username = "".join(ch for ch in (self.username or "").strip() if ch.isascii() and not ch.isspace())
+        self.api_token = "".join(ch for ch in (self.api_token or "").strip() if ch.isascii() and not ch.isspace())
+        super().save(*args, **kwargs)
 
     @property
     def api_host(self):
@@ -115,3 +128,71 @@ class Segment(models.Model):
 
     def url(self):
         return f"{self.account.base_url}/hls/{self.video.uid}/{self.filename}"
+
+
+class CronJobAccount(models.Model):
+    """cron-job.org API key (limit tufayli 2-3 ta yoki undan ko'p qo'shish mumkin)."""
+
+    name = models.CharField(max_length=100, help_text="Masalan: CronJob Key #1")
+    api_key = models.CharField(max_length=255, help_text="cron-job.org -> Settings -> API key")
+    max_jobs = models.PositiveIntegerField(default=50, help_text="Ushbu API key uchun maksimal joblar soni")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.name} ({self.active_jobs_count()}/{self.max_jobs})"
+
+    def active_jobs_count(self):
+        return self.jobs.filter(enabled=True).count()
+
+    def has_capacity(self):
+        return self.is_active and self.active_jobs_count() < self.max_jobs
+
+
+class AutoReloadJob(models.Model):
+    """Har bir PythonAnywhere akkauntiga biriktirilgan cron-job.org reload vazifasi."""
+
+    RELOAD_INTERVALS = [(7, "Har 1 haftada"), (14, "Har 2 haftada")]
+
+    account = models.OneToOneField(Account, on_delete=models.CASCADE, related_name="reload_job")
+    cron_account = models.ForeignKey(
+        CronJobAccount, on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs"
+    )
+    job_id = models.PositiveBigIntegerField(null=True, blank=True)
+    interval_days = models.PositiveIntegerField(default=7, choices=RELOAD_INTERVALS)
+    target_url = models.URLField(max_length=500, blank=True)
+    enabled = models.BooleanField(default=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"AutoReload: {self.account.username} ({self.interval_days} kun)"
+
+
+class ProvisionJob(models.Model):
+    """Admin paneldan fonda ochilayotgan PythonAnywhere akkauntlar jarayoni."""
+
+    STATUS = [
+        ("running", "Jarayonda"),
+        ("done", "Tayyor"),
+        ("error", "Xato"),
+    ]
+
+    title = models.CharField(max_length=100)
+    total = models.PositiveIntegerField(default=1)
+    done = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=12, choices=STATUS, default="running")
+    log = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.title} ({self.done}/{self.total})"

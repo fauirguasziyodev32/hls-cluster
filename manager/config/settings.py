@@ -3,9 +3,33 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-change-me")
+_ENV_FILE = BASE_DIR / ".env"
+if _ENV_FILE.is_file():
+    for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
+from django.core.exceptions import ImproperlyConfigured
+
+DEV_SECRET_KEY = "dev-only-change-me"
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", DEV_SECRET_KEY)
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
-ALLOWED_HOSTS = ["*"]
+if not DEBUG and SECRET_KEY == DEV_SECRET_KEY:
+    raise ImproperlyConfigured("DJANGO_DEBUG=0 bo'lganda DJANGO_SECRET_KEY ni albatta bering.")
+
+# Render o'z domenini RENDER_EXTERNAL_HOSTNAME orqali beradi; boshqa domenlar DJANGO_ALLOWED_HOSTS da (vergul bilan).
+_hosts = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
+    _hosts.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
+ALLOWED_HOSTS = _hosts or (["*"] if DEBUG else ["localhost", "127.0.0.1"])
+CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in _hosts if h != "*"]
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -19,11 +43,13 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -44,27 +70,61 @@ TEMPLATES = [
     }
 ]
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-        "OPTIONS": {"timeout": 30},
+# DATABASE_URL berilsa (masalan, Neon Postgres) shu ishlatiladi, aks holda lokal SQLite.
+if os.environ.get("DATABASE_URL"):
+    import dj_database_url
+
+    DATABASES = {"default": dj_database_url.parse(os.environ["DATABASE_URL"], conn_max_age=60, conn_health_checks=True)}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 30},
+        }
     }
-}
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Tashkent"
 USE_TZ = True
 
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+        if DEBUG
+        else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    },
+}
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --- HLS cluster ---
+# 0 bo'lsa, bu serverda video bo'lish/yuklash o'chiriladi (masalan, Render'da faqat ko'rish uchun).
+PROCESSING_ENABLED = os.environ.get("PROCESSING_ENABLED", "1") == "1"
 HLS_WORK_DIR = MEDIA_ROOT / "hls"                      # ffmpeg natijalari (vaqtinchalik)
 HLS_SEGMENT_SECONDS = 10                               # bitta segment uzunligi
 # Nodelar kodni shu repodan oladi (git clone / git pull). Repo public bo'lishi kerak.
 NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev/hls-cluster-node.git")
 NODE_PYTHON_VERSION = "python310"                      # PythonAnywhere web app versiyasi
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
+
+# --- Avtomatik PythonAnywhere akkaunt yaratish ---
+PA_USERNAME_PREFIX = os.environ.get("PA_USERNAME_PREFIX", "ziyodev")
+PA_DEFAULT_PASSWORD = os.environ.get("PA_DEFAULT_PASSWORD", "@Foydali2001v")
+PA_AUTO_CREATE_ACCOUNTS = os.environ.get("PA_AUTO_CREATE_ACCOUNTS", "1") == "1"
+PA_AUTO_QUOTA_MB = int(os.environ.get("PA_AUTO_QUOTA_MB", "300"))
+PA_MAX_AUTO_ACCOUNTS_PER_VIDEO = int(os.environ.get("PA_MAX_AUTO_ACCOUNTS_PER_VIDEO", "20"))
+
+# --- Cron-job.org va Auto-Reload ---
+# Agar manager public serverda bo'lsa, URL ni yozing (masalan: https://manager.example.com).
+# Bo'sh bo'lsa, cron-job.org to'g'ridan-to'g'ri PythonAnywhere API reload endpointiga ulanadi.
+MANAGER_PUBLIC_URL = os.environ.get("MANAGER_PUBLIC_URL", "").rstrip("/")
+AUTORELOAD_SECRET = os.environ.get("AUTORELOAD_SECRET", "change-me-autoreload-secret")
+if not DEBUG and AUTORELOAD_SECRET == "change-me-autoreload-secret":
+    AUTORELOAD_SECRET = ""  # production'da standart kalit qabul qilinmaydi: endpoint 403 qaytaradi
+AUTO_SETUP_CRONJOB = os.environ.get("AUTO_SETUP_CRONJOB", "1") == "1"
