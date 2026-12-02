@@ -214,6 +214,13 @@ def upload(video):
         pa.upload_file(account, f"{account.storage_dir(video.uid)}/index.m3u8", video.playlist.encode())
 
 
+def delete_uploaded_source(video):
+    """Admin orqali yuklangan asl faylni o'chiradi. source_path bilan ko'rsatilgan fayllarga tegilmaydi."""
+    if video.source:
+        video.source.delete(save=False)
+        Video.objects.filter(pk=video.pk).update(source="")
+
+
 def process_video(video_id):
     """To'liq jarayon. Xatodan keyin qayta ishga tushirilsa, qolgan joyidan davom etadi."""
     video = Video.objects.get(pk=video_id)
@@ -230,6 +237,8 @@ def process_video(video_id):
         allocate(video)
         upload(video)
         shutil.rmtree(workdir(video), ignore_errors=True)
+        if settings.DELETE_SOURCE_AFTER_UPLOAD:
+            delete_uploaded_source(video)
         video.status = "ready"
     except (ProcessError, pa.PAError) as exc:
         video.status, video.log = "error", str(exc)

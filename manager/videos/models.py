@@ -1,8 +1,13 @@
 import secrets
+import shutil
 import uuid
+from pathlib import Path
 
+from django.conf import settings
 from django.db import models
 from django.db.models import Sum
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 
 
 def new_uid():
@@ -196,3 +201,11 @@ class ProvisionJob(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.done}/{self.total})"
+
+
+@receiver(post_delete, sender=Video)
+def delete_video_files(sender, instance, **kwargs):
+    """Video o'chirilganda yuklangan asl fayl va vaqtinchalik segmentlar ham diskdan o'chadi."""
+    if instance.source:
+        instance.source.delete(save=False)
+    shutil.rmtree(Path(settings.HLS_WORK_DIR) / instance.uid, ignore_errors=True)

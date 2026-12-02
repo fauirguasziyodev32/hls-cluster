@@ -164,3 +164,91 @@ class TokenSanitizationTests(TestCase):
         token = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
         html = f'<input name="api_token" value="{token}">'
         self.assertEqual(pa_provisioner._extract_api_token(html), token)
+
+
+class SourceCleanupTests(TestCase):
+    """Asl fayl yuklashdan keyin va video o'chirilganda diskdan o'chishi."""
+
+    def setUp(self):
+        import tempfile
+        from django.test import override_settings
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        ov = override_settings(MEDIA_ROOT=self.tmp.name, HLS_WORK_DIR=self.tmp.name + "/hls")
+        ov.enable()
+        self.addCleanup(ov.disable)
+
+    def _video(self, **kwargs):
+        from django.core.files.base import ContentFile
+        from videos.models import Video
+
+        video = Video.objects.create(title="t", **kwargs)
+        if "source_path" not in kwargs:
+            video.source.save("clip.mp4", ContentFile(b"data"))
+        return video
+
+    def _process(self, video, fail=False):
+        from unittest import mock
+        from videos import services
+
+        def boom(v):
+            raise services.ProcessError("yuklash xatosi")
+
+        with mock.patch.object(services, "remove_from_nodes"), mock.patch.object(services, "split"), \
+                mock.patch.object(services, "allocate"), \
+                mock.patch.object(services, "upload", side_effect=boom if fail else None):
+            return services.process_video(video.pk)
+
+    def test_uploaded_source_removed_after_success(self):
+        import os
+
+        video = self._video()
+        path = video.source.path
+        video = self._process(video)
+        video.refresh_from_db()
+        self.assertEqual(video.status, "ready")
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(video.source)
+
+    def test_source_kept_on_error(self):
+        import os
+
+        video = self._video()
+        path = video.source.path
+        video = self._process(video, fail=True)
+        self.assertEqual(video.status, "error")
+        self.assertTrue(os.path.exists(path))
+
+    def test_source_path_file_never_touched(self):
+        import os
+
+        own = os.path.join(self.tmp.name, "mine.mp4")
+        open(own, "wb").write(b"data")
+        video = self._process(self._video(source_path=own))
+        self.assertEqual(video.status, "ready")
+        self.assertTrue(os.path.exists(own))
+        video.delete()
+        self.assertTrue(os.path.exists(own))
+
+    def test_setting_off_keeps_source(self):
+        import os
+        from django.test import override_settings
+
+        video = self._video()
+        path = video.source.path
+        with override_settings(DELETE_SOURCE_AFTER_UPLOAD=False):
+            self._process(video)
+        self.assertTrue(os.path.exists(path))
+
+    def test_delete_video_removes_source_and_workdir(self):
+        import os
+        from django.conf import settings
+
+        video = self._video()
+        path = video.source.path
+        work = os.path.join(settings.HLS_WORK_DIR, video.uid)
+        os.makedirs(work)
+        video.delete()
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(work))

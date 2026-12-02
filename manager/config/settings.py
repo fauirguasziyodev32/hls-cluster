@@ -105,6 +105,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # --- HLS cluster ---
 # 0 bo'lsa, bu serverda video bo'lish/yuklash o'chiriladi (masalan, Render'da faqat ko'rish uchun).
 PROCESSING_ENABLED = os.environ.get("PROCESSING_ENABLED", "1") == "1"
+# 1 bo'lsa, admin orqali yuklangan asl fayl nodelarga muvaffaqiyatli yuklangach diskdan o'chiriladi.
+DELETE_SOURCE_AFTER_UPLOAD = os.environ.get("DELETE_SOURCE_AFTER_UPLOAD", "1") == "1"
 HLS_WORK_DIR = MEDIA_ROOT / "hls"                      # ffmpeg natijalari (vaqtinchalik)
 HLS_SEGMENT_SECONDS = 10                               # bitta segment uzunligi
 # Nodelar kodni shu repodan oladi (git clone / git pull). Repo public bo'lishi kerak.
