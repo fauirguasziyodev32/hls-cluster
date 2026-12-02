@@ -15,6 +15,13 @@ class UsernameBuilderTests(TestCase):
         self.assertTrue(username.isalnum())
         self.assertLessEqual(len(username), 28)
 
+    @patch("videos.pa_provisioner.secrets.token_hex", return_value="0123456789abcdef")
+    def test_build_pa_username_reserves_seven_character_random_suffix(self, mock_token_hex):
+        username = pa_provisioner.build_pa_username("Mening Yangi Video! #1 (2026)")
+        self.assertEqual(len(username), 28)
+        self.assertEqual(username[-7:], "0123456")
+        mock_token_hex.assert_called_once_with(4)
+
     @patch("videos.pa_provisioner.PythonAnywhereRegistrar")
     @patch(
         "videos.pa_provisioner.build_pa_username",

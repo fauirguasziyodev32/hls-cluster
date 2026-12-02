@@ -57,11 +57,11 @@ def _extract_api_token(html):
 def build_pa_username(video_title="", prefix=None):
     """PythonAnywhere uchun sodda va yaroqli username yaratadi.
 
-    Masalan: video_title='Mening Videom' -> 'ziyodevmeningvideom1a2b' (faqat [a-z0-9], max 28 belgi).
+    Masalan: video_title='Mening Videom' -> 'ziyodevmeningvideom1a2b3c4' (faqat [a-z0-9], max 28 belgi).
     """
     prefix = re.sub(r"[^a-z0-9]", "", (prefix or settings.PA_USERNAME_PREFIX).lower()) or "ziyodev"
     slug = re.sub(r"[^a-z0-9]", "", (video_title or "video").lower())[:14] or "video"
-    suffix = secrets.token_hex(2)
+    suffix = secrets.token_hex(4)[:7]
     return f"{prefix}{slug}{suffix}"[:28]
 
 
