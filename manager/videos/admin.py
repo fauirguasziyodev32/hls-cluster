@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.contrib import admin, messages
+from django.db import transaction
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
@@ -195,6 +196,19 @@ class VideoAdmin(admin.ModelAdmin):
     list_display = ["title", "status", "progress", "watch", "short_log", "created_at"]
     readonly_fields = ["uid", "status", "log"]
     actions = ["process", "remove"]
+
+    def save_model(self, request, obj, form, change):
+        """Yangi fayl yoki yo'l berilgan bo'lsa, saqlash bilan birga bo'lish/yuklashni o'zi boshlaydi."""
+        super().save_model(request, obj, form, change)
+        new_input = (not change or {"source", "source_path"} & set(form.changed_data)) and obj.input_path()
+        if not (new_input and settings.AUTO_PROCESS_ON_UPLOAD and settings.PROCESSING_ENABLED):
+            return
+        # Tranzaksiya yopilgach boshlanadi, aks holda fon oqimi hali saqlanmagan yozuvni topa olmaydi.
+        transaction.on_commit(lambda: services.process_in_background(obj.pk))
+        self.message_user(
+            request,
+            "Bo'lish va akkauntlarga yuklash avtomatik boshlandi. Holatni ko'rish uchun sahifani yangilang.",
+        )
 
     @admin.display(description="Ko'rish")
     def watch(self, obj):

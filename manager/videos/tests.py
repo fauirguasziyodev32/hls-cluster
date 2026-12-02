@@ -398,3 +398,55 @@ class BackgroundProcessingTests(TestCase):
             video = Video.objects.create(title="t", source_path=f.name)
             with self.assertRaisesMessage(services.ProcessError, "no-such-ffprobe-bin"):
                 services.split(video)
+
+
+class AutoProcessOnSaveTests(TestCase):
+    """Admin'da fayl yuklab saqlanganda jarayon o'zi boshlanishi."""
+
+    def setUp(self):
+        import tempfile
+        from django.contrib.auth import get_user_model
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        ov = override_settings(MEDIA_ROOT=self.tmp.name, HLS_WORK_DIR=self.tmp.name + "/hls")
+        ov.enable()
+        self.addCleanup(ov.disable)
+        get_user_model().objects.create_superuser("admin", "a@example.com", "pw")
+        self.client.login(username="admin", password="pw")
+
+    def _add(self, **extra):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        data = {"title": "t", "source_path": "", **extra}
+        if "source_path" not in extra:
+            data["source"] = SimpleUploadedFile("clip.mp4", b"data", content_type="video/mp4")
+        with patch.object(services, "process_in_background") as start, self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post("/admin/videos/video/add/", data)
+        self.assertEqual(resp.status_code, 302, getattr(resp, "content", b"")[:300])
+        return start, Video.objects.latest("id")
+
+    def test_upload_starts_processing(self):
+        start, video = self._add()
+        start.assert_called_once_with(video.pk)
+
+    def test_source_path_starts_processing(self):
+        start, video = self._add(source_path="/tmp/some.mp4")
+        start.assert_called_once_with(video.pk)
+
+    def test_title_edit_does_not_restart(self):
+        _, video = self._add()
+        with patch.object(services, "process_in_background") as start, self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post(
+                f"/admin/videos/video/{video.pk}/change/", {"title": "yangi nom", "source_path": ""}
+            )
+        self.assertEqual(resp.status_code, 302)
+        start.assert_not_called()
+
+    def test_disabled_by_settings(self):
+        with override_settings(AUTO_PROCESS_ON_UPLOAD=False):
+            start, _ = self._add()
+        start.assert_not_called()
+        with override_settings(PROCESSING_ENABLED=False):
+            start, _ = self._add()
+        start.assert_not_called()

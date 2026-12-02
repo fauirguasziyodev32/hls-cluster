@@ -107,6 +107,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 PROCESSING_ENABLED = os.environ.get("PROCESSING_ENABLED", "1") == "1"
 # 1 bo'lsa, admin orqali yuklangan asl fayl nodelarga muvaffaqiyatli yuklangach diskdan o'chiriladi.
 DELETE_SOURCE_AFTER_UPLOAD = os.environ.get("DELETE_SOURCE_AFTER_UPLOAD", "1") == "1"
+# 1 bo'lsa, admin'da videoga fayl yuklab saqlash bilan bo'lish/yuklash o'zi boshlanadi.
+AUTO_PROCESS_ON_UPLOAD = os.environ.get("AUTO_PROCESS_ON_UPLOAD", "1") == "1"
 HLS_WORK_DIR = MEDIA_ROOT / "hls"                      # ffmpeg natijalari (vaqtinchalik)
 HLS_SEGMENT_SECONDS = 10                               # bitta segment uzunligi
 # Nodelar kodni shu repodan oladi (git clone / git pull). Repo public bo'lishi kerak.
