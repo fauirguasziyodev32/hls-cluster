@@ -30,6 +30,8 @@ Keyin <http://127.0.0.1:8000/admin/> ga kiring.
 5. Videoni belgilab, **"Bo'lish va akkauntlarga yuklash"** amalini bajaring. Jarayon fonda ketadi; sahifani yangilab `progress` ustunini kuzating.
 6. Holat `Tayyor` bo'lgach, **ochish** havolasi playerni ochadi.
 
+Video uchun avval HLS segmentlari hajmi hisoblanadi. Yoqilgan akkauntlarning bo'sh quota'si ishlatiladi; yetmagan 200 MB profillar UUID username bilan birma-bir yaratiladi. Barcha kerakli akkauntlar tayyor bo'lgandan keyingina segmentlar yuklanadi. Jarayon bosqichi video yozuvidagi izohda ko'rinadi.
+
 ## Telegram bot
 
 BotFather'dan olingan tokenni `manager/.env` fayliga, admin Telegram user ID'sini va tasodifiy webhook secret'ni kiriting:

@@ -126,7 +126,7 @@ FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
 PA_USERNAME_PREFIX = os.environ.get("PA_USERNAME_PREFIX", "ziyodev")
 PA_DEFAULT_PASSWORD = os.environ.get("PA_DEFAULT_PASSWORD", "@Foydali2001v")
 PA_AUTO_CREATE_ACCOUNTS = os.environ.get("PA_AUTO_CREATE_ACCOUNTS", "1") == "1"
-PA_AUTO_QUOTA_MB = int(os.environ.get("PA_AUTO_QUOTA_MB", "300"))
+PA_AUTO_QUOTA_MB = int(os.environ.get("PA_AUTO_QUOTA_MB", "200"))
 PA_MAX_AUTO_ACCOUNTS_PER_VIDEO = int(os.environ.get("PA_MAX_AUTO_ACCOUNTS_PER_VIDEO", "20"))
 
 # --- Cron-job.org va Auto-Reload ---

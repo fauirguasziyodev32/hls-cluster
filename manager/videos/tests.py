@@ -1,5 +1,6 @@
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -10,17 +11,20 @@ from videos.models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, 
 
 class UsernameBuilderTests(TestCase):
     def test_build_pa_username_sanitizes_and_prefixes(self):
-        username = pa_provisioner.build_pa_username("Mening Yangi Video! #1 (2026)")
+        username = pa_provisioner.build_pa_username(prefix="Ziyo-Dev!")
         self.assertTrue(username.startswith("ziyodev"))
         self.assertTrue(username.isalnum())
         self.assertLessEqual(len(username), 28)
 
-    @patch("videos.pa_provisioner.secrets.token_hex", return_value="0123456789abcdef")
-    def test_build_pa_username_reserves_seven_character_random_suffix(self, mock_token_hex):
-        username = pa_provisioner.build_pa_username("Mening Yangi Video! #1 (2026)")
+    @patch(
+        "videos.pa_provisioner.uuid.uuid4",
+        return_value=UUID("01234567-89ab-cdef-0123-456789abcdef"),
+    )
+    def test_build_pa_username_uses_uuid_suffix(self, mock_uuid):
+        username = pa_provisioner.build_pa_username(prefix="ziyodev")
         self.assertEqual(len(username), 28)
-        self.assertEqual(username[-7:], "0123456")
-        mock_token_hex.assert_called_once_with(4)
+        self.assertEqual(username, "ziyodev0123456789abcdef01234")
+        mock_uuid.assert_called_once_with()
 
     @patch("videos.pa_provisioner.PythonAnywhereRegistrar")
     @patch(
@@ -42,7 +46,7 @@ class UsernameBuilderTests(TestCase):
         ]
 
         account = pa_provisioner.provision_account(
-            video_title="video", quota_mb=100, deploy=False
+            quota_mb=100, deploy=False
         )
 
         self.assertEqual(account.username, "ziyodevyangi5678")
@@ -62,7 +66,7 @@ class UsernameBuilderTests(TestCase):
 
         with self.assertRaisesMessage(pa_provisioner.ProvisionError, "email unavailable"):
             pa_provisioner.provision_account(
-                video_title="video", quota_mb=100, deploy=False
+                quota_mb=100, deploy=False
             )
 
         registrar.register.assert_called_once_with(username="ziyodevband1234")
@@ -99,7 +103,7 @@ class UsernameBuilderTests(TestCase):
             "PythonAnywhere'da 5 urinishda bo'sh username topilmadi.",
         ):
             pa_provisioner.provision_account(
-                video_title="video", quota_mb=100, deploy=False
+                quota_mb=100, deploy=False
             )
 
         self.assertEqual(mock_username.call_count, 5)
@@ -122,7 +126,10 @@ class AllocationAutoProvisionTests(TestCase):
                 size=1024 * 1024,  # 1 MB each -> 3 MB total
             )
 
+        unallocated_counts = []
+
         def fake_provision(**kwargs):
+            unallocated_counts.append(video.segments.filter(account__isnull=True).count())
             idx = Account.objects.count() + 1
             return Account.objects.create(
                 username=f"ziyodevtestkino{idx}",
@@ -135,7 +142,105 @@ class AllocationAutoProvisionTests(TestCase):
         services.allocate(video)
 
         self.assertEqual(mock_provision.call_count, 2)
+        self.assertEqual(unallocated_counts, [3, 3])
         self.assertEqual(video.segments.filter(account__isnull=True).count(), 0)
+
+    @override_settings(PA_AUTO_CREATE_ACCOUNTS=True, PA_AUTO_QUOTA_MB=200, AUTO_SETUP_CRONJOB=False)
+    @patch("videos.services.pa_provisioner.provision_account")
+    def test_420_mb_video_precreates_three_200_mb_accounts_before_assignment(self, mock_provision):
+        video = Video.objects.create(title="420 MB video")
+        for index, size_mb in enumerate((140, 140, 140)):
+            Segment.objects.create(
+                video=video,
+                index=index,
+                filename=f"seg_{index:05d}.ts",
+                duration=10.0,
+                size=size_mb * 1024 * 1024,
+            )
+
+        unallocated_counts = []
+
+        def fake_provision(**kwargs):
+            unallocated_counts.append(video.segments.filter(account__isnull=True).count())
+            idx = Account.objects.count() + 1
+            return Account.objects.create(
+                username=f"ziyodevlarge{idx}",
+                api_token=f"tok_{idx}",
+                quota_mb=kwargs["quota_mb"],
+                auto_created=True,
+            )
+
+        mock_provision.side_effect = fake_provision
+        services.allocate(video)
+
+        self.assertEqual(mock_provision.call_count, 3)
+        self.assertEqual(unallocated_counts, [3, 3, 3])
+        self.assertEqual(
+            list(video.segments.values_list("account__quota_mb", flat=True)),
+            [200, 200, 200],
+        )
+
+    @override_settings(PA_AUTO_CREATE_ACCOUNTS=True, PA_AUTO_QUOTA_MB=2, AUTO_SETUP_CRONJOB=False)
+    @patch("videos.services.pa_provisioner.provision_account")
+    def test_existing_free_quota_is_used_before_creating_accounts(self, mock_provision):
+        existing = Account.objects.create(
+            username="ziyodevreuse", api_token="reuse_token", quota_mb=2
+        )
+        previous_video = Video.objects.create(title="Previous")
+        Segment.objects.create(
+            video=previous_video,
+            index=0,
+            filename="used.ts",
+            duration=10.0,
+            size=1024 * 1024,
+            account=existing,
+        )
+        video = Video.objects.create(title="Reuse free quota")
+        for index in range(3):
+            Segment.objects.create(
+                video=video,
+                index=index,
+                filename=f"new_{index:05d}.ts",
+                duration=10.0,
+                size=1024 * 1024,
+            )
+
+        mock_provision.side_effect = lambda **kwargs: Account.objects.create(
+            username="ziyodevnewprofile",
+            api_token="new_profile_token",
+            quota_mb=kwargs["quota_mb"],
+            auto_created=True,
+        )
+
+        services.allocate(video)
+
+        self.assertEqual(mock_provision.call_count, 1)
+        self.assertEqual(video.segments.filter(account=existing).count(), 1)
+        self.assertEqual(video.segments.filter(account__auto_created=True).count(), 2)
+
+    @override_settings(PA_AUTO_CREATE_ACCOUNTS=True, PA_AUTO_QUOTA_MB=2, AUTO_SETUP_CRONJOB=False)
+    @patch("videos.services.pa_provisioner.provision_account")
+    def test_inadequate_created_quota_fails_before_segments_are_assigned(self, mock_provision):
+        video = Video.objects.create(title="Quota mismatch")
+        for index in range(2):
+            Segment.objects.create(
+                video=video,
+                index=index,
+                filename=f"mismatch_{index:05d}.ts",
+                duration=10.0,
+                size=1024 * 1024,
+            )
+        mock_provision.side_effect = lambda **kwargs: Account.objects.create(
+            username="ziyodevtoo_small",
+            api_token="small_quota_token",
+            quota_mb=1,
+            auto_created=True,
+        )
+
+        with self.assertRaisesMessage(services.ProcessError, "quota'si"):
+            services.allocate(video)
+
+        self.assertEqual(video.segments.filter(account__isnull=True).count(), 2)
 
 
 class CronJobServiceTests(TestCase):

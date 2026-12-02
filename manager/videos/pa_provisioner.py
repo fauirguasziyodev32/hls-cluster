@@ -1,7 +1,7 @@
 """PythonAnywhere'da avtomatik bepul akkaunt ochish, API token olish va node'ni deploy qilish."""
 import re
-import secrets
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
@@ -54,15 +54,12 @@ def _extract_api_token(html):
     return None
 
 
-def build_pa_username(video_title="", prefix=None):
-    """PythonAnywhere uchun sodda va yaroqli username yaratadi.
-
-    Masalan: video_title='Mening Videom' -> 'ziyodevmeningvideom1a2b3c4' (faqat [a-z0-9], max 28 belgi).
-    """
+def build_pa_username(prefix=None):
+    """UUID asosida takrorlanishi amalda mumkin bo'lmagan username yaratadi."""
     prefix = re.sub(r"[^a-z0-9]", "", (prefix or settings.PA_USERNAME_PREFIX).lower()) or "ziyodev"
-    slug = re.sub(r"[^a-z0-9]", "", (video_title or "video").lower())[:14] or "video"
-    suffix = secrets.token_hex(4)[:7]
-    return f"{prefix}{slug}{suffix}"[:28]
+    prefix = prefix[:10]
+    suffix = uuid.uuid4().hex[: 28 - len(prefix)]
+    return f"{prefix}{suffix}"
 
 
 class PythonAnywhereRegistrar:
@@ -172,7 +169,6 @@ class PythonAnywhereRegistrar:
 
 
 def provision_account(
-    video_title="",
     quota_mb=None,
     password=None,
     region="us",
@@ -186,7 +182,7 @@ def provision_account(
     registrar = PythonAnywhereRegistrar(region=region, password=password)
     last_username_error = None
     for _ in range(5):
-        username = build_pa_username(video_title=video_title)
+        username = build_pa_username()
         if Account.objects.filter(username=username).exists():
             continue
         try:
@@ -238,7 +234,6 @@ def provision_account(
 def _provision_single(title, quota_mb, password, interval_days, setup_cron):
     try:
         acc = provision_account(
-            video_title=title,
             quota_mb=quota_mb,
             password=password,
             deploy=True,

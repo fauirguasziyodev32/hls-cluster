@@ -163,7 +163,6 @@ def split(video):
 def _auto_provision_account(video):
     """Video hajmi uchun yangi PythonAnywhere akkaunt ochadi va cronjob ulaydi."""
     account = pa_provisioner.provision_account(
-        video_title=video.title,
         quota_mb=settings.PA_AUTO_QUOTA_MB,
         deploy=True,
     )
@@ -176,34 +175,98 @@ def _auto_provision_account(video):
     return account
 
 
+def _save_allocation_status(video, message, note):
+    video.log = f"{message}\n{note}" if note else message
+    video.save(update_fields=["log"])
+
+
 def allocate(video):
-    """Segmentlarni ketma-ket akkauntlarga joylaydi; joy yetmasa avtomatik yangi akkaunt ochadi."""
+    """Avval kerakli akkauntlarni yaratadi, so'ng segmentlarni ularga biriktiradi."""
     accounts = list(Account.objects.filter(enabled=True))
-    free = {a.id: max(0, a.quota_bytes - a.used_bytes()) for a in accounts}
     pending = list(video.segments.filter(account__isnull=True))
-    created_count = 0
-    i = 0
+    if not pending:
+        return
+
+    capacities = [max(0, account.quota_bytes - account.used_bytes()) for account in accounts]
+    existing_free_bytes = sum(capacities)
+    quota_bytes = settings.PA_AUTO_QUOTA_MB * 1024 * 1024
+    assignments = []
+    new_account_count = 0
 
     for seg in pending:
-        while i < len(accounts) and free[accounts[i].id] < seg.size:
-            i += 1
-        while i >= len(accounts):
-            if not settings.PA_AUTO_CREATE_ACCOUNTS or created_count >= settings.PA_MAX_AUTO_ACCOUNTS_PER_VIDEO:
-                need = sum(s.size for s in pending) / 1024 / 1024
+        account_index = next(
+            (index for index, capacity in enumerate(capacities) if capacity >= seg.size),
+            None,
+        )
+        if account_index is None:
+            if seg.size > quota_bytes:
                 raise ProcessError(
-                    f"Joy yetmadi: video uchun {need:.0f} MB kerak. Akkaunt qo'shing yoki quota_mb ni oshiring."
+                    f"Segment hajmi ({seg.size / 1024 / 1024:.1f} MB) "
+                    f"yangi akkaunt limiti ({settings.PA_AUTO_QUOTA_MB} MB) dan katta."
                 )
-            new_account = _auto_provision_account(video)
-            created_count += 1
-            accounts.append(new_account)
-            free[new_account.id] = new_account.quota_bytes
-            if free[new_account.id] < seg.size:
-                raise ProcessError(
-                    f"Yangi akkaunt ({new_account.quota_mb} MB) segment ({seg.size / 1024 / 1024:.1f} MB) uchun kichik."
-                )
-        seg.account = accounts[i]
-        free[accounts[i].id] -= seg.size
+            account_index = len(capacities)
+            capacities.append(quota_bytes)
+            new_account_count += 1
+        capacities[account_index] -= seg.size
+        assignments.append(account_index)
+
+    required_bytes = sum(seg.size for seg in pending)
+    required_mb = required_bytes / 1024 / 1024
+    available_mb = existing_free_bytes / 1024 / 1024
+    if new_account_count and not settings.PA_AUTO_CREATE_ACCOUNTS:
+        raise ProcessError(
+            f"Video uchun {required_mb:.1f} MB kerak, mavjud akkauntlarda "
+            f"{available_mb:.1f} MB bo'sh. Avtomatik akkaunt yaratish o'chirilgan."
+        )
+    if new_account_count > settings.PA_MAX_AUTO_ACCOUNTS_PER_VIDEO:
+        raise ProcessError(
+            f"Video uchun {new_account_count} ta yangi akkaunt kerak, lekin "
+            f"limit {settings.PA_MAX_AUTO_ACCOUNTS_PER_VIDEO} ta."
+        )
+
+    note = video.log
+    _save_allocation_status(
+        video,
+        f"Hisoblandi: video {required_mb:.1f} MB, mavjud bo'sh joy "
+        f"{available_mb:.1f} MB, yangi akkauntlar {new_account_count} ta.",
+        note,
+    )
+
+    planned_bytes = [0] * len(capacities)
+    for segment, account_index in zip(pending, assignments):
+        planned_bytes[account_index] += segment.size
+
+    new_accounts = []
+    for index in range(new_account_count):
+        _save_allocation_status(
+            video,
+            f"Akkauntlar yaratilmoqda: {index + 1}/{new_account_count}.",
+            note,
+        )
+        account = _auto_provision_account(video)
+        planned_index = len(accounts) + index
+        if planned_bytes[planned_index] > account.quota_bytes:
+            raise ProcessError(
+                f"Yangi akkaunt quota'si ({account.quota_mb} MB) rejalashtirilgan "
+                "video segmentlari uchun yetarli emas."
+            )
+        new_accounts.append(account)
+        _save_allocation_status(
+            video,
+            f"Akkauntlar yaratildi: {index + 1}/{new_account_count}.",
+            note,
+        )
+
+    account_pool = accounts + new_accounts
+    for segment, account_index in zip(pending, assignments):
+        segment.account = account_pool[account_index]
     Segment.objects.bulk_update(pending, ["account"])
+    used_account_count = len(set(assignments))
+    _save_allocation_status(
+        video,
+        f"{used_account_count} ta akkaunt tayyor. Video segmentlarini yuklash boshlanmoqda.",
+        note,
+    )
 
 
 def build_playlist(video):
