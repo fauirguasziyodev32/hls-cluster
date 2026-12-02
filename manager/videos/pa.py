@@ -52,7 +52,8 @@ if not os.path.isdir(REPO):
     subprocess.run(["git", "clone", {url!r}, REPO], check=True)
 
 os.environ["NODE_SECRET"] = {secret!r}
-sys.path.insert(0, REPO + "/node")
+node_dir = REPO + "/node" if os.path.isdir(REPO + "/node") else REPO
+sys.path.insert(0, node_dir)
 from flask_app import app as application
 """
 

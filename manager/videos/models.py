@@ -55,7 +55,7 @@ class Account(models.Model):
 
     @property
     def repo_dir(self):
-        return f"/home/{self.username}/hls-cluster"
+        return f"/home/{self.username}/hls-cluster-node"
 
     def storage_dir(self, uid):
         return f"/home/{self.username}/hls_storage/{uid}"

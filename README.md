@@ -2,8 +2,8 @@
 
 Bitta videoni HLS segmentlarga bo'lib, bir nechta PythonAnywhere akkauntiga taqsimlaydi.
 
-- `node/` — har bir akkauntda ishlaydigan Flask ilova. Segmentlarni va playlistni beradi.
-- `manager/` — o'z kompyuteringizda ishlaydigan Django. Videoni `ffmpeg` bilan bo'ladi, akkauntlarga yuklaydi, playlist yaratadi.
+- `manager/` (shu repo) — o'z kompyuteringizda ishlaydigan Django. Videoni `ffmpeg` bilan bo'ladi, akkauntlarga yuklaydi, playlist yaratadi.
+- Node — har bir akkauntda ishlaydigan Flask ilova, alohida repoda: <https://github.com/Ziyodullodev/hls-cluster-node>. Segmentlarni va playlistni beradi.
 
 ## Manager'ni ishga tushirish
 
@@ -24,7 +24,7 @@ Keyin <http://127.0.0.1:8000/admin/> ga kiring.
 ## Ishlatish
 
 1. **Accounts** bo'limida har bir akkauntni qo'shing: `username`, `api_token` (PythonAnywhere'da Account → API token), `quota_mb`.
-2. Akkauntlarni belgilab, **"Flask node'ni o'rnatish"** amalini bajaring. U web app yaratadi va WSGI faylni yozadi; node birinchi ishga tushganda kodni shu repodan o'zi `git clone` qiladi.
+2. Akkauntlarni belgilab, **"Flask node'ni o'rnatish"** amalini bajaring. U web app yaratadi va WSGI faylni yozadi; node birinchi ishga tushganda kodni `hls-cluster-node` reposidan o'zi `git clone` qiladi.
 3. **"Node ishlayaptimi tekshirish"** amali `/health` javobini va kod versiyasini ko'rsatadi.
 4. **Videos** bo'limida video qo'shing: faylni yuklang yoki `source_path` ga kompyuterdagi to'liq yo'lini yozing.
 5. Videoni belgilab, **"Bo'lish va akkauntlarga yuklash"** amalini bajaring. Jarayon fonda ketadi; sahifani yangilab `progress` ustunini kuzating.
@@ -38,25 +38,25 @@ python manage.py process_video --path /to/video.mp4 --title "Mening videom"
 
 ## Node kodini yangilash
 
-`node/flask_app.py` ni o'zgartirib, GitHub'ga push qiling. Keyin admin panelda barcha akkauntlarni belgilab, **"Kodni yangilash (git pull + reload)"** amalini bajaring: har bir node `git pull` qiladi va qayta yuklanadi.
+`hls-cluster-node` reposida `flask_app.py` ni o'zgartirib, GitHub'ga push qiling. Keyin admin panelda barcha akkauntlarni belgilab, **"Kodni yangilash (git pull + reload)"** amalini bajaring: har bir node `git pull` qiladi va qayta yuklanadi.
 
 Qo'lda yangilash (PythonAnywhere Bash konsolida), keyin Web sahifasida Reload:
 
 ```bash
-git -C ~/hls-cluster pull
+git -C ~/hls-cluster-node pull
 ```
 
 Avtomatik o'rnatish ishlamasa, nodeni qo'lda o'rnatish:
 
 ```bash
-git clone https://github.com/Ziyodullodev/hls-cluster.git ~/hls-cluster
+git clone https://github.com/Ziyodullodev/hls-cluster-node.git ~/hls-cluster-node
 ```
 
 So'ng Web sahifasida Flask web app oching va WSGI faylga yozing:
 
 ```python
 import sys
-sys.path.insert(0, "/home/<username>/hls-cluster/node")
+sys.path.insert(0, "/home/<username>/hls-cluster-node")
 from flask_app import app as application
 ```
 
@@ -73,7 +73,7 @@ Bu holda masofadan yangilash ishlashi uchun managerdagi "Flask node'ni o'rnatish
 ## Sozlamalar (`manager/config/settings.py`)
 
 - `HLS_SEGMENT_SECONDS` — segment uzunligi (standart 10 soniya).
-- `NODE_REPO_URL` — nodelar kod oladigan repo (o'z forkingiz bo'lsa, shuni yozing).
+- `NODE_REPO_URL` — nodelar kod oladigan repo (standart: `hls-cluster-node`; o'z forkingiz bo'lsa, shuni yozing).
 - `NODE_PYTHON_VERSION` — PythonAnywhere web app Python versiyasi (standart `python310`).
 
 ## Eslatmalar

@@ -65,6 +65,6 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 HLS_WORK_DIR = MEDIA_ROOT / "hls"                      # ffmpeg natijalari (vaqtinchalik)
 HLS_SEGMENT_SECONDS = 10                               # bitta segment uzunligi
 # Nodelar kodni shu repodan oladi (git clone / git pull). Repo public bo'lishi kerak.
-NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev/hls-cluster.git")
+NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev/hls-cluster-node.git")
 NODE_PYTHON_VERSION = "python310"                      # PythonAnywhere web app versiyasi
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
