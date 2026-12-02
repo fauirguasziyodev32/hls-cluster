@@ -62,6 +62,27 @@ from flask_app import app as application
 
 Bu holda masofadan yangilash ishlashi uchun managerdagi "Flask node'ni o'rnatish" amalini bir marta bajarish kerak (u WSGI faylga maxfiy kalitni yozadi).
 
+## Render + Neon'ga deploy
+
+Render'da manager'ning faqat ko'rish qismi ishlaydi (admin, playlist, `/watch`). Videoni bo'lish va yuklash o'z kompyuteringizda bajariladi; ikkalasi bitta Neon bazasiga ulanadi. Sababi: Render bepul tarifida disk vaqtinchalik, servis 15 daqiqada uxlaydi va resurs kam.
+
+1. **Neon:** <https://neon.tech> da loyiha oching va ulanish satrini (`postgresql://...?sslmode=require`) nusxalang.
+2. **Lokal:** `manager/.env` ga `DATABASE_URL=<ulanish satri>` yozing, so'ng jadvallar va admin foydalanuvchini yarating:
+
+   ```bash
+   python manage.py migrate
+   python manage.py createsuperuser
+   ```
+
+3. **Render:** New → Blueprint, shu reponi tanlang. `render.yaml` servisni o'zi sozlaydi; faqat `DATABASE_URL` ga Neon ulanish satrini kiritasiz.
+4. **Video qo'shish:** lokalda `python manage.py process_video --path /to/video.mp4 --title "..."`. Tugagach, video Render'dagi `/watch/<uid>/` da ham ko'rinadi.
+
+Eslatmalar:
+
+- Lokal SQLite'dagi ma'lumotlar Neon'ga o'zi ko'chmaydi. Ko'chirish uchun `DATABASE_URL` siz `python manage.py dumpdata videos > data.json`, keyin `DATABASE_URL` bilan `python manage.py loaddata data.json`. `data.json` ichida tokenlar bor, uni commit qilmang.
+- Render'da `PROCESSING_ENABLED=0`: "Bo'lish va akkauntlarga yuklash" amali u yerda ishlamaydi va buni xabar qilib aytadi.
+- `DJANGO_DEBUG=0` bo'lganda `DJANGO_SECRET_KEY` majburiy; `render.yaml` uni o'zi yaratadi.
+
 ## Qanday ishlaydi
 
 - Segmentlar ketma-ket joylanadi: birinchi akkaunt `quota_mb` ga to'lsa, keyingisiga o'tadi.
@@ -78,7 +99,8 @@ Bu holda masofadan yangilash ishlashi uchun managerdagi "Flask node'ni o'rnatish
 
 ## Eslatmalar
 
-- Video H.264/AAC bo'lmasa, videoda `transcode` ni belgilang.
+- Kodek avtomatik tekshiriladi (`ffprobe`): H.264 video va AAC/MP3 audio o'zgarishsiz nusxalanadi, boshqasi (HEVC, ProRes, PCM audio, 10-bit, burilgan telefon videosi) H.264/AAC ga qayta kodlanadi. Sababi video ro'yxatidagi "Izoh / xato" ustunida ko'rinadi.
+- `transcode` belgilansa, video har doim qayta kodlanadi.
 - API tokenlar bazada ochiq matnda saqlanadi; `db.sqlite3` ni hech kimga bermang.
 - PythonAnywhere API'da daqiqalik so'rov limiti bor. Manager 429 javobida kutib, qayta urinadi, shuning uchun katta video sekin yuklanadi.
 - Free akkauntdagi 1 ta worker bir vaqtda bitta so'rovga xizmat qiladi.

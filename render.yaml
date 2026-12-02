@@ -1,0 +1,26 @@
+# Render Blueprint: manager'ning ko'rish qismi (admin, playlist, /watch).
+# Video bo'lish va yuklash bu yerda o'chirilgan; u o'z kompyuteringizda, shu Neon bazasiga ulangan holda bajariladi.
+services:
+  - type: web
+    name: hls-cluster-manager
+    runtime: python
+    plan: free
+    rootDir: manager
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
+    startCommand: python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: AUTORELOAD_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false   # Neon ulanish satrini Render panelida kiritasiz
+      - key: PROCESSING_ENABLED
+        value: "0"
+      - key: PA_AUTO_CREATE_ACCOUNTS
+        value: "0"
