@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ video.title }}</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+  video { width: 100%; background: #000; border-radius: 8px; }
+  code { color: #9cf; }
+  #seg { color: #8c8; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ video.title }}</h1>
+  <video id="v" controls playsinline></video>
+  <p>Hozirgi segment: <code id="seg">-</code></p>
+  <p>Nodelar ({{ nodes|length }}): {% for n in nodes %}<code>{{ n }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+  {% if nodes %}<p>Managersiz havola: <code>{{ nodes.0 }}/watch/{{ video.uid }}</code></p>{% endif %}
+</main>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script>
+  const src = "{% url 'playlist' video.uid %}";
+  const video = document.getElementById("v");
+  if (window.Hls && Hls.isSupported()) {
+    const hls = new Hls();
+    hls.loadSource(src);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.FRAG_CHANGED, (_, data) => {
+      document.getElementById("seg").textContent = data.frag.url;
+    });
+  } else {
+    video.src = src;
+  }
+</script>
+</body>
+</html>
