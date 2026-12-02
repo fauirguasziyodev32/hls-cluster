@@ -1,0 +1,76 @@
+{% extends "admin/change_form.html" %}
+{% block admin_change_form_document_ready %}{{ block.super }}
+{% if r2_presign_url %}
+<script>
+(function () {
+  const keyInput = document.getElementById("id_source_key");
+  if (!keyInput) return;
+  const form = keyInput.form;
+  const presignUrl = "{{ r2_presign_url|escapejs }}";
+  const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;
+
+  const box = document.createElement("div");
+  box.style.cssText = "margin:8px 0;padding:10px 12px;border:1px dashed #888;border-radius:6px;max-width:560px";
+  const label = document.createElement("strong");
+  label.textContent = "R2'ga to'g'ridan-to'g'ri yuklash (katta fayllar uchun tavsiya etiladi)";
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = "video/*,.mov,.mkv";
+  picker.style.cssText = "display:block;margin:8px 0";
+  const bar = document.createElement("progress");
+  bar.max = 100; bar.value = 0;
+  bar.style.cssText = "width:100%;display:none";
+  const status = document.createElement("div");
+  status.style.cssText = "margin-top:6px;font-size:13px";
+  box.append(label, picker, bar, status);
+  keyInput.parentNode.insertBefore(box, keyInput);
+  keyInput.readOnly = true;
+
+  const submits = () => form.querySelectorAll("input[type=submit], button[type=submit]");
+  const lock = (on) => submits().forEach((b) => { b.disabled = on; });
+  const mb = (n) => (n / 1048576).toFixed(1) + " MB";
+
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    lock(true);
+    bar.style.display = "block"; bar.value = 0;
+    status.textContent = "Yuklash havolasi olinmoqda...";
+    try {
+      const resp = await fetch(presignUrl, {
+        method: "POST",
+        headers: { "X-CSRFToken": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name }),
+      });
+      if (!resp.ok) throw new Error("havola olinmadi (" + resp.status + ")");
+      const { key, url } = await resp.json();
+
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", url);
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          bar.value = (e.loaded / e.total) * 100;
+          status.textContent = mb(e.loaded) + " / " + mb(e.total);
+        };
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error("R2 javobi: " + xhr.status)));
+        xhr.onerror = () => reject(new Error("tarmoq xatosi yoki bucket'da CORS sozlanmagan"));
+        xhr.send(file);
+      });
+
+      keyInput.value = key;
+      const title = document.getElementById("id_title");
+      if (title && !title.value) title.value = file.name.replace(/\.[^.]+$/, "");
+      bar.value = 100;
+      status.textContent = "Yuklandi (" + mb(file.size) + "). Endi \"Save\" ni bosing: bo'lish va tarqatish o'zi boshlanadi.";
+    } catch (err) {
+      status.textContent = "Xato: " + err.message;
+      bar.style.display = "none";
+    } finally {
+      lock(false);
+    }
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

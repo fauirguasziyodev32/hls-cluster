@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import close_old_connections, transaction
 
-from . import cronjob_service, pa, pa_provisioner
+from . import cronjob_service, pa, pa_provisioner, r2
 from .models import Account, CronJobAccount, Segment, Video
 
 
@@ -94,14 +94,29 @@ def codec_args(src, seconds, force=False):
     return args, note
 
 
-def split(video):
-    """ffmpeg bilan .ts segmentlarga bo'ladi va Segment yozuvlarini yaratadi."""
-    src = video.input_path()
+def resolve_source(video):
+    """ffmpeg o'qiydigan manba: lokal yo'l yoki R2'dagi fayl uchun vaqtinchalik havola."""
+    if video.source_path:
+        src = video.source_path
+    elif video.source_key:
+        if not r2.enabled():
+            raise ProcessError("Video R2'da saqlangan, lekin bu serverda R2 sozlanmagan (R2_* o'zgaruvchilari).")
+        if not r2.exists(video.source_key):
+            raise ProcessError(f"R2'da fayl topilmadi: {video.source_key!r}. Faylni qaytadan yuklang.")
+        return r2.presign_get(video.source_key)
+    else:
+        src = video.source.path if video.source else ""
     if not src or not Path(src).is_file():
         raise ProcessError(
             f"Manba fayl topilmadi: {src!r}. Server qayta ishga tushgan bo'lsa (masalan, Render'da), "
             "yuklangan fayl o'chib ketadi: videoga faylni qaytadan yuklang."
         )
+    return src
+
+
+def split(video):
+    """ffmpeg bilan .ts segmentlarga bo'ladi va Segment yozuvlarini yaratadi."""
+    src = resolve_source(video)
     for tool in (settings.FFMPEG_BIN, settings.FFPROBE_BIN):
         if not shutil.which(tool):
             raise ProcessError(f"{tool} bu serverda topilmadi. ffmpeg o'rnatilgan bo'lishi kerak.")
@@ -225,6 +240,10 @@ def delete_uploaded_source(video):
     if video.source:
         video.source.delete(save=False)
         Video.objects.filter(pk=video.pk).update(source="")
+    if video.source_key and r2.enabled():
+        r2.delete(video.source_key)
+        video.source_key = ""
+        Video.objects.filter(pk=video.pk).update(source_key="")
 
 
 def process_video(video_id):
@@ -246,7 +265,7 @@ def process_video(video_id):
         if settings.DELETE_SOURCE_AFTER_UPLOAD:
             delete_uploaded_source(video)
         video.status = "ready"
-    except (ProcessError, pa.PAError) as exc:
+    except (ProcessError, pa.PAError, r2.R2Error) as exc:
         video.status, video.log = "error", str(exc)
     except Exception:
         video.status, video.log = "error", traceback.format_exc()

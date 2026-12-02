@@ -24,3 +24,11 @@ services:
         value: "1"   # 0 qilsangiz, bu serverda faqat ko'rish qoladi
       - key: PA_AUTO_CREATE_ACCOUNTS
         value: "0"
+      - key: R2_ENDPOINT_URL
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false

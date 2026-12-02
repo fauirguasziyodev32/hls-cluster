@@ -107,6 +107,11 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 PROCESSING_ENABLED = os.environ.get("PROCESSING_ENABLED", "1") == "1"
 # 1 bo'lsa, admin orqali yuklangan asl fayl nodelarga muvaffaqiyatli yuklangach diskdan o'chiriladi.
 DELETE_SOURCE_AFTER_UPLOAD = os.environ.get("DELETE_SOURCE_AFTER_UPLOAD", "1") == "1"
+# Cloudflare R2: asl video shu yerga yuklanadi va qayta ishlash tugaguncha turadi (hammasi bo'sh bo'lsa o'chiq).
+R2_ENDPOINT_URL = os.environ.get("R2_ENDPOINT_URL", "").rstrip("/")   # https://<account-id>.r2.cloudflarestorage.com
+R2_BUCKET = os.environ.get("R2_BUCKET", "")
+R2_ACCESS_KEY_ID = os.environ.get("R2_ACCESS_KEY_ID", "")
+R2_SECRET_ACCESS_KEY = os.environ.get("R2_SECRET_ACCESS_KEY", "")
 # 1 bo'lsa, admin'da videoga fayl yuklab saqlash bilan bo'lish/yuklash o'zi boshlanadi.
 AUTO_PROCESS_ON_UPLOAD = os.environ.get("AUTO_PROCESS_ON_UPLOAD", "1") == "1"
 HLS_WORK_DIR = MEDIA_ROOT / "hls"                      # ffmpeg natijalari (vaqtinchalik)

@@ -109,6 +109,43 @@ Eslatmalar:
 - `PROCESSING_ENABLED=0` qilsangiz, bu serverda video bo'lish/yuklash o'chadi va faqat ko'rish qoladi.
 - `DJANGO_DEBUG=0` bo'lganda `DJANGO_SECRET_KEY` majburiy; `render.yaml` uni o'zi yaratadi.
 
+## Cloudflare R2: asl videoni xavfsiz saqlash (ixtiyoriy)
+
+R2 ulansa, admin'dagi video sahifasida "R2'ga to'g'ridan-to'g'ri yuklash" oynasi paydo bo'ladi. Fayl brauzerdan to'g'ridan-to'g'ri R2'ga ketadi (server orqali o'tmaydi), qayta ishlash tugaguncha o'sha yerda turadi va server restart bo'lsa ham yo'qolmaydi. `ffmpeg` uni R2'dan oqim qilib o'qiydi; muvaffaqiyatli tugagach fayl R2'dan o'chiriladi.
+
+1. Cloudflare panelida **R2 → Create bucket** (masalan, `hls-sources`). Bucket private qolsin.
+2. **R2 → Manage API Tokens → Create API Token**: ruxsat "Object Read & Write", faqat shu bucket uchun. Chiqqan Access Key ID, Secret Access Key va S3 endpoint manzilini saqlab qo'ying.
+3. Bucket → **Settings → CORS Policy** ga quyidagini qo'ying (`AllowedOrigins` ga manager manzil(lar)ini yozing):
+
+   ```json
+   [
+     {
+       "AllowedOrigins": ["https://<sizning-servis>.onrender.com", "http://127.0.0.1:8000"],
+       "AllowedMethods": ["PUT"],
+       "AllowedHeaders": ["*"],
+       "MaxAgeSeconds": 3600
+     }
+   ]
+   ```
+
+4. Render'ning Environment bo'limiga (va lokal `.env` ga) to'rtta o'zgaruvchini kiriting:
+
+   ```
+   R2_ENDPOINT_URL=https://<account-id>.r2.cloudflarestorage.com
+   R2_BUCKET=hls-sources
+   R2_ACCESS_KEY_ID=...
+   R2_SECRET_ACCESS_KEY=...
+   ```
+
+5. Yangi `source_key` maydoni uchun migratsiya deploy paytida o'zi qo'llanadi (lokalda: `python manage.py migrate`).
+
+Eslatmalar:
+
+- To'rttasidan biri bo'sh bo'lsa, R2 o'chiq hisoblanadi va hammasi avvalgidek ishlaydi.
+- Yuklashda "tarmoq xatosi yoki bucket'da CORS sozlanmagan" chiqsa, 3-qadamdagi `AllowedOrigins` manzilini tekshiring (oxirida `/` bo'lmasin).
+- Jarayon uzilib qolsa, faylni qayta yuklash shart emas: videoni belgilab "Bo'lish va akkauntlarga yuklash" amalini qayta bosing.
+- R2 qayta kodlashni tezlashtirmaydi: HEVC/ProRes videolar Render bepul tarifida baribir sekin.
+
 ## Qanday ishlaydi
 
 - Segmentlar ketma-ket joylanadi: birinchi akkaunt `quota_mb` ga to'lsa, keyingisiga o'tadi.

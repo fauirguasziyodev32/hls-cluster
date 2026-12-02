@@ -1,11 +1,14 @@
+import json
+
 from django.conf import settings
 from django.contrib import admin, messages
 from django.db import transaction
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 
-from . import cronjob_service, pa, pa_provisioner, services
+from . import cronjob_service, pa, pa_provisioner, r2, services
 from .models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, Video
 
 
@@ -197,10 +200,39 @@ class VideoAdmin(admin.ModelAdmin):
     readonly_fields = ["uid", "status", "log"]
     actions = ["process", "remove"]
 
+    def get_urls(self):
+        custom = [
+            path(
+                "r2-presign/",
+                self.admin_site.admin_view(self.r2_presign_view),
+                name="videos_video_r2_presign",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def r2_presign_view(self, request):
+        """Brauzer faylni to'g'ridan-to'g'ri R2'ga yuklashi uchun bir martalik havola beradi."""
+        if request.method != "POST" or not (self.has_add_permission(request) or self.has_change_permission(request)):
+            return JsonResponse({"error": "forbidden"}, status=403)
+        if not r2.enabled():
+            return JsonResponse({"error": "R2 sozlanmagan"}, status=400)
+        try:
+            filename = str(json.loads(request.body or b"{}").get("filename", ""))
+        except ValueError:
+            return JsonResponse({"error": "bad request"}, status=400)
+        key = r2.new_key(filename)
+        return JsonResponse({"key": key, "url": r2.presign_put(key)})
+
+    def render_change_form(self, request, context, *args, **kwargs):
+        context["r2_presign_url"] = reverse("admin:videos_video_r2_presign") if r2.enabled() else ""
+        return super().render_change_form(request, context, *args, **kwargs)
+
     def save_model(self, request, obj, form, change):
         """Yangi fayl yoki yo'l berilgan bo'lsa, saqlash bilan birga bo'lish/yuklashni o'zi boshlaydi."""
         super().save_model(request, obj, form, change)
-        new_input = (not change or {"source", "source_path"} & set(form.changed_data)) and obj.input_path()
+        new_input = (
+            not change or {"source", "source_path", "source_key"} & set(form.changed_data)
+        ) and obj.has_input()
         if not (new_input and settings.AUTO_PROCESS_ON_UPLOAD and settings.PROCESSING_ENABLED):
             return
         # Tranzaksiya yopilgach boshlanadi, aks holda fon oqimi hali saqlanmagan yozuvni topa olmaydi.

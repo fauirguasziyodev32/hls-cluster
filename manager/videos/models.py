@@ -93,6 +93,9 @@ class Video(models.Model):
     source_path = models.CharField(
         max_length=500, blank=True, help_text="... yoki shu kompyuterdagi to'liq yo'lini yozing (katta fayllar uchun qulay)"
     )
+    source_key = models.CharField(
+        max_length=300, blank=True, help_text="R2'dagi fayl kaliti. Yuqoridagi yuklash oynasi o'zi to'ldiradi."
+    )
     transcode = models.BooleanField(
         default=False, help_text="Video H.264/AAC bo'lmasa belgilang (sekinroq, lekin hamma brauzerda o'ynaydi)"
     )
@@ -108,7 +111,11 @@ class Video(models.Model):
         return self.title
 
     def input_path(self):
+        """Lokal fayl yo'li (bo'lsa). R2'dagi fayl uchun services.resolve_source() ishlatiladi."""
         return self.source_path or (self.source.path if self.source else "")
+
+    def has_input(self):
+        return bool(self.source_path or self.source or self.source_key)
 
     def progress(self):
         total = self.segments.count()
@@ -209,3 +216,11 @@ def delete_video_files(sender, instance, **kwargs):
     if instance.source:
         instance.source.delete(save=False)
     shutil.rmtree(Path(settings.HLS_WORK_DIR) / instance.uid, ignore_errors=True)
+    if instance.source_key:
+        from . import r2
+
+        try:
+            if r2.enabled():
+                r2.delete(instance.source_key)
+        except Exception:
+            pass  # R2'ga ulanib bo'lmasa ham video o'chirilaversin

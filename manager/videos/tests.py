@@ -450,3 +450,116 @@ class AutoProcessOnSaveTests(TestCase):
         with override_settings(PROCESSING_ENABLED=False):
             start, _ = self._add()
         start.assert_not_called()
+
+
+R2_TEST = dict(
+    R2_ENDPOINT_URL="https://acc.r2.cloudflarestorage.com",
+    R2_BUCKET="bucket",
+    R2_ACCESS_KEY_ID="test-access-key",
+    R2_SECRET_ACCESS_KEY="test-secret-key",
+)
+
+
+@override_settings(**R2_TEST)
+class R2Tests(TestCase):
+    """R2: havola yaratish, admin endpoint, R2'dan qayta ishlash va tozalash."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_superuser("admin", "a@example.com", "pw")
+
+    def test_signature_matches_aws_published_example(self):
+        """AWS hujjatidagi rasmiy SigV4 presigned URL namunasi bilan solishtirish."""
+        from datetime import datetime, timezone
+        from videos import r2
+
+        url = r2.sign_url(
+            "GET", "examplebucket.s3.amazonaws.com", "/test.txt",
+            "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            expires=86400, region="us-east-1", now=datetime(2013, 5, 24, tzinfo=timezone.utc),
+        )
+        self.assertTrue(
+            url.endswith("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), url
+        )
+
+    def test_presigned_urls_are_built_offline(self):
+        from videos import r2
+
+        key = r2.new_key("../../My Video (1).MOV")
+        self.assertRegex(key, r"^sources/[0-9a-f]{32}/[A-Za-z0-9._-]+$")
+        put, get = r2.presign_put(key), r2.presign_get(key)
+        for url in (put, get):
+            self.assertTrue(url.startswith(f"https://acc.r2.cloudflarestorage.com/bucket/{key}?"))
+            self.assertIn("X-Amz-Signature=", url)
+            self.assertNotIn("test-secret-key", url)
+
+    def test_presign_endpoint_requires_staff(self):
+        resp = self.client.post("/admin/videos/video/r2-presign/", "{}", content_type="application/json")
+        self.assertEqual(resp.status_code, 302)  # login sahifasiga yo'naltiradi
+        self.client.login(username="admin", password="pw")
+        resp = self.client.post(
+            "/admin/videos/video/r2-presign/", '{"filename": "clip.mp4"}', content_type="application/json"
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["key"].endswith("/clip.mp4"))
+        self.assertIn(data["key"], data["url"])
+        self.assertEqual(self.client.get("/admin/videos/video/r2-presign/").status_code, 403)
+
+    def test_endpoint_reports_when_r2_not_configured(self):
+        self.client.login(username="admin", password="pw")
+        with override_settings(R2_BUCKET=""):
+            resp = self.client.post("/admin/videos/video/r2-presign/", "{}", content_type="application/json")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_form_shows_upload_widget_only_when_enabled(self):
+        self.client.login(username="admin", password="pw")
+        self.assertContains(self.client.get("/admin/videos/video/add/"), "const presignUrl")
+        with override_settings(R2_BUCKET=""):
+            self.assertNotContains(self.client.get("/admin/videos/video/add/"), "const presignUrl")
+
+    def test_saving_with_source_key_starts_processing(self):
+        self.client.login(username="admin", password="pw")
+        with patch.object(services, "process_in_background") as start, self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post(
+                "/admin/videos/video/add/", {"title": "t", "source_path": "", "source_key": "sources/abc/clip.mp4"}
+            )
+        self.assertEqual(resp.status_code, 302)
+        start.assert_called_once_with(Video.objects.latest("id").pk)
+
+    def test_resolve_source_uses_presigned_url(self):
+        video = Video.objects.create(title="t", source_key="sources/abc/clip.mp4")
+        with patch("videos.r2.exists", return_value=True):
+            self.assertIn("/bucket/sources/abc/clip.mp4?", services.resolve_source(video))
+        with patch("videos.r2.exists", return_value=False):
+            with self.assertRaisesMessage(services.ProcessError, "R2'da fayl topilmadi"):
+                services.resolve_source(video)
+        with override_settings(R2_BUCKET=""):
+            with self.assertRaisesMessage(services.ProcessError, "R2 sozlanmagan"):
+                services.resolve_source(video)
+
+    def test_r2_object_deleted_after_success_and_kept_on_error(self):
+        def run(fail):
+            video = Video.objects.create(title="t", source_key="sources/abc/clip.mp4")
+            effect = services.ProcessError("x") if fail else None
+            with patch.object(services, "remove_from_nodes"), patch.object(services, "split"), \
+                    patch.object(services, "allocate"), patch.object(services, "upload", side_effect=effect), \
+                    patch("videos.r2.delete") as delete:
+                services.process_video(video.pk)
+            video.refresh_from_db()
+            return video, delete
+
+        video, delete = run(fail=False)
+        delete.assert_called_once_with("sources/abc/clip.mp4")
+        self.assertEqual((video.status, video.source_key), ("ready", ""))
+
+        video, delete = run(fail=True)
+        delete.assert_not_called()
+        self.assertEqual((video.status, video.source_key), ("error", "sources/abc/clip.mp4"))
+
+    def test_deleting_video_deletes_r2_object(self):
+        video = Video.objects.create(title="t", source_key="sources/abc/clip.mp4")
+        with patch("videos.r2.delete") as delete:
+            video.delete()
+        delete.assert_called_once_with("sources/abc/clip.mp4")
