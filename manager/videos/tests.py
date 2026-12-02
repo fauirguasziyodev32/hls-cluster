@@ -15,6 +15,91 @@ class UsernameBuilderTests(TestCase):
         self.assertTrue(username.isalnum())
         self.assertLessEqual(len(username), 28)
 
+    @patch("videos.pa_provisioner.PythonAnywhereRegistrar")
+    @patch(
+        "videos.pa_provisioner.build_pa_username",
+        side_effect=["ziyodevband1234", "ziyodevyangi5678"],
+    )
+    def test_provision_account_retries_when_pythonanywhere_username_is_taken(
+        self, mock_username, mock_registrar_class
+    ):
+        registrar = mock_registrar_class.return_value
+        registrar.register.side_effect = [
+            pa_provisioner.UsernameTakenError("username taken"),
+            {
+                "username": "ziyodevyangi5678",
+                "email": "new@example.com",
+                "password": "password",
+                "api_token": "api-token",
+            },
+        ]
+
+        account = pa_provisioner.provision_account(
+            video_title="video", quota_mb=100, deploy=False
+        )
+
+        self.assertEqual(account.username, "ziyodevyangi5678")
+        self.assertEqual(
+            [call.kwargs["username"] for call in registrar.register.call_args_list],
+            ["ziyodevband1234", "ziyodevyangi5678"],
+        )
+        self.assertEqual(mock_username.call_count, 2)
+
+    @patch("videos.pa_provisioner.PythonAnywhereRegistrar")
+    @patch("videos.pa_provisioner.build_pa_username", return_value="ziyodevband1234")
+    def test_provision_account_does_not_retry_other_registration_errors(
+        self, mock_username, mock_registrar_class
+    ):
+        registrar = mock_registrar_class.return_value
+        registrar.register.side_effect = pa_provisioner.ProvisionError("email unavailable")
+
+        with self.assertRaisesMessage(pa_provisioner.ProvisionError, "email unavailable"):
+            pa_provisioner.provision_account(
+                video_title="video", quota_mb=100, deploy=False
+            )
+
+        registrar.register.assert_called_once_with(username="ziyodevband1234")
+        mock_username.assert_called_once()
+
+    def test_registration_response_marks_taken_username_as_retryable(self):
+        registrar = pa_provisioner.PythonAnywhereRegistrar()
+        registrar.session = MagicMock()
+        registrar.session.get.return_value.text = (
+            '<input name="csrfmiddlewaretoken" value="csrf">'
+        )
+        registrar.session.post.return_value.content = (
+            b'<ul class="errorlist"><li>This username is already taken. '
+            b'Please choose another.</li></ul>'
+        )
+
+        with self.assertRaises(pa_provisioner.UsernameTakenError):
+            registrar._register_with_client(
+                "ziyodevband1234", "test@example.com", MagicMock(), 90
+            )
+
+    @patch("videos.pa_provisioner.PythonAnywhereRegistrar")
+    @patch("videos.pa_provisioner.build_pa_username")
+    def test_provision_account_stops_after_five_taken_usernames(
+        self, mock_username, mock_registrar_class
+    ):
+        mock_username.side_effect = [f"ziyodevband{index:04}" for index in range(5)]
+        mock_registrar_class.return_value.register.side_effect = (
+            pa_provisioner.UsernameTakenError("username taken")
+        )
+
+        with self.assertRaisesMessage(
+            pa_provisioner.ProvisionError,
+            "PythonAnywhere'da 5 urinishda bo'sh username topilmadi.",
+        ):
+            pa_provisioner.provision_account(
+                video_title="video", quota_mb=100, deploy=False
+            )
+
+        self.assertEqual(mock_username.call_count, 5)
+        self.assertEqual(
+            mock_registrar_class.return_value.register.call_count, 5
+        )
+
 
 class AllocationAutoProvisionTests(TestCase):
     @override_settings(PA_AUTO_CREATE_ACCOUNTS=True, PA_AUTO_QUOTA_MB=2, AUTO_SETUP_CRONJOB=False)

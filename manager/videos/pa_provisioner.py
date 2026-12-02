@@ -19,6 +19,10 @@ class ProvisionError(Exception):
     pass
 
 
+class UsernameTakenError(ProvisionError):
+    pass
+
+
 def _extract_api_token(html):
     """PythonAnywhere javobidagi tokenni turli HTML elementlardan ajratadi."""
     soup = BeautifulSoup(html, "html.parser")
@@ -90,6 +94,8 @@ class PythonAnywhereRegistrar:
                 chosen_email = email or mail_client.email
                 return self._register_with_client(username, chosen_email, mail_client, timeout_seconds)
             except Exception as exc:
+                if isinstance(exc, UsernameTakenError):
+                    raise
                 last_err = exc
                 if email:
                     break
@@ -120,7 +126,10 @@ class PythonAnywhereRegistrar:
         h2 = post_soup.find("h2")
         if not h2 or "Almost there" not in h2.get_text():
             errors = [e.get_text(strip=True) for e in post_soup.select(".errorlist li, .help-block")]
-            raise ProvisionError(f"Ro'yxatdan o'tish rad etildi ({username}): {'; '.join(errors) or post_res.status_code}")
+            error_message = "; ".join(errors) or str(post_res.status_code)
+            if "username is already taken" in error_message.lower():
+                raise UsernameTakenError(f"PythonAnywhere username band: {username}")
+            raise ProvisionError(f"Ro'yxatdan o'tish rad etildi ({username}): {error_message}")
 
         confirm_url = mail_client.wait_for_confirmation_url(timeout=timeout_seconds, poll_interval=2)
         confirm_res = self.session.get(confirm_url, timeout=20)
@@ -174,12 +183,24 @@ def provision_account(
     quota_mb = quota_mb or settings.PA_AUTO_QUOTA_MB
     password = password or settings.PA_DEFAULT_PASSWORD
 
-    username = build_pa_username(video_title=video_title)
-    while Account.objects.filter(username=username).exists():
-        username = build_pa_username(video_title=video_title)
-
     registrar = PythonAnywhereRegistrar(region=region, password=password)
-    creds = registrar.register(username=username)
+    last_username_error = None
+    for _ in range(5):
+        username = build_pa_username(video_title=video_title)
+        if Account.objects.filter(username=username).exists():
+            continue
+        try:
+            creds = registrar.register(username=username)
+        except UsernameTakenError as exc:
+            last_username_error = exc
+            continue
+        break
+    else:
+        if last_username_error:
+            raise ProvisionError(
+                "PythonAnywhere'da 5 urinishda bo'sh username topilmadi."
+            ) from last_username_error
+        raise ProvisionError("5 urinishda bazada ishlatilmagan username topilmadi.")
 
     api_token = "".join(
         ch for ch in (creds.get("api_token") or "").strip()
