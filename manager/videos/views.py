@@ -1,4 +1,5 @@
 import hmac
+import json
 from datetime import timedelta
 
 from django.conf import settings
@@ -8,7 +9,7 @@ from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import pa
+from . import pa, telegram_bot
 from .models import Account, Video
 
 
@@ -70,3 +71,30 @@ def reload_due_accounts_api(request):
             account.save(update_fields=["last_status"])
             failed.append({"username": account.username, "error": str(exc)})
     return JsonResponse({"ok": True, "reloaded": reloaded, "failed": failed})
+
+
+@csrf_exempt
+def telegram_webhook(request):
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_WEBHOOK_SECRET:
+        return JsonResponse({"ok": False, "error": "Telegram bot sozlanmagan"}, status=503)
+
+    given = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(given.encode(), settings.TELEGRAM_WEBHOOK_SECRET.encode()):
+        return JsonResponse({"ok": False, "error": "Forbidden"}, status=403)
+    if request.META.get("CONTENT_LENGTH", "").isdigit() and int(request.META["CONTENT_LENGTH"]) > 64 * 1024:
+        return JsonResponse({"ok": False, "error": "Update juda katta"}, status=413)
+    if len(request.body) > 64 * 1024:
+        return JsonResponse({"ok": False, "error": "Update juda katta"}, status=413)
+
+    try:
+        update = json.loads(request.body)
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"ok": False, "error": "Noto'g'ri JSON"}, status=400)
+    if not isinstance(update, dict):
+        return JsonResponse({"ok": False, "error": "Noto'g'ri update"}, status=400)
+    message = update.get("message")
+    if isinstance(message, dict):
+        telegram_bot.handle_message(request, message)
+    return JsonResponse({"ok": True})

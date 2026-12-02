@@ -1,5 +1,5 @@
-# Render Blueprint: manager'ning ko'rish qismi (admin, playlist, /watch).
-# Video bo'lish va yuklash bu yerda o'chirilgan; u o'z kompyuteringizda, shu Neon bazasiga ulangan holda bajariladi.
+# Render Blueprint: manager (admin, video yuklash, playlist, /watch).
+# Bitta worker ataylab: fon jarayoni va uning holati shu jarayon xotirasida turadi.
 services:
   - type: web
     name: hls-cluster-manager
@@ -7,7 +7,7 @@ services:
     plan: free
     rootDir: manager
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
-    startCommand: python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    startCommand: python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --worker-class gthread --timeout 600
     healthCheckPath: /healthz
     envVars:
       - key: PYTHON_VERSION
@@ -21,6 +21,6 @@ services:
       - key: DATABASE_URL
         sync: false   # Neon ulanish satrini Render panelida kiritasiz
       - key: PROCESSING_ENABLED
-        value: "0"
+        value: "1"   # 0 qilsangiz, bu serverda faqat ko'rish qoladi
       - key: PA_AUTO_CREATE_ACCOUNTS
         value: "0"

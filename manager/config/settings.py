@@ -130,3 +130,18 @@ AUTORELOAD_SECRET = os.environ.get("AUTORELOAD_SECRET", "change-me-autoreload-se
 if not DEBUG and AUTORELOAD_SECRET == "change-me-autoreload-secret":
     AUTORELOAD_SECRET = ""  # production'da standart kalit qabul qilinmaydi: endpoint 403 qaytaradi
 AUTO_SETUP_CRONJOB = os.environ.get("AUTO_SETUP_CRONJOB", "1") == "1"
+
+# --- Telegram bot webhook ---
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+_telegram_admin_id = os.environ.get("TELEGRAM_ADMIN_ID", "").strip()
+try:
+    TELEGRAM_ADMIN_ID = int(_telegram_admin_id) if _telegram_admin_id else None
+except ValueError as exc:
+    raise ImproperlyConfigured("TELEGRAM_ADMIN_ID musbat son bo'lishi kerak.") from exc
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+TELEGRAM_WEBHOOK_URL = os.environ.get("TELEGRAM_WEBHOOK_URL", "").strip()
+if TELEGRAM_BOT_TOKEN:
+    if not TELEGRAM_ADMIN_ID or TELEGRAM_ADMIN_ID < 1:
+        raise ImproperlyConfigured("Telegram bot uchun TELEGRAM_ADMIN_ID ni sozlang.")
+    if not TELEGRAM_WEBHOOK_SECRET or len(TELEGRAM_WEBHOOK_SECRET) > 256:
+        raise ImproperlyConfigured("Telegram bot uchun 1-256 belgili TELEGRAM_WEBHOOK_SECRET ni sozlang.")

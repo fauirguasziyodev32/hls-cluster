@@ -216,9 +216,19 @@ class VideoAdmin(admin.ModelAdmin):
                 messages.ERROR,
             )
             return
-        for video in queryset.exclude(status="processing"):
-            services.process_in_background(video.pk)
-        self.message_user(request, "Jarayon fonda boshlandi. Holatni ko'rish uchun sahifani yangilang.")
+        started = skipped = 0
+        for video in queryset:
+            # "processing" holatida qotib qolgan (server qayta ishga tushgan) video ham qayta boshlanadi.
+            if services.process_in_background(video.pk):
+                started += 1
+            else:
+                skipped += 1
+        if started:
+            self.message_user(
+                request, f"{started} ta video fonda boshlandi. Holatni ko'rish uchun sahifani yangilang."
+            )
+        if skipped:
+            self.message_user(request, f"{skipped} ta video allaqachon ishlanmoqda.", messages.WARNING)
 
     @admin.action(description="Nodelardan o'chirish (joyni bo'shatish)")
     def remove(self, request, queryset):

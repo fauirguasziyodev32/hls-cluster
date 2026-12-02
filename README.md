@@ -30,6 +30,26 @@ Keyin <http://127.0.0.1:8000/admin/> ga kiring.
 5. Videoni belgilab, **"Bo'lish va akkauntlarga yuklash"** amalini bajaring. Jarayon fonda ketadi; sahifani yangilab `progress` ustunini kuzating.
 6. Holat `Tayyor` bo'lgach, **ochish** havolasi playerni ochadi.
 
+## Telegram bot
+
+BotFather'dan olingan tokenni `manager/.env` fayliga, admin Telegram user ID'sini va tasodifiy webhook secret'ni kiriting:
+
+```dotenv
+TELEGRAM_BOT_TOKEN=123456:bot-token
+TELEGRAM_ADMIN_ID=123456789
+TELEGRAM_WEBHOOK_SECRET=long-random-secret
+MANAGER_PUBLIC_URL=https://manager.example.com
+```
+
+Webhook serveri internetdan HTTPS orqali ochiq bo'lishi kerak. So'ng webhook'ni o'rnating va Django serverini ishga tushiring:
+
+```bash
+python manage.py set_telegram_webhook
+python manage.py runserver
+```
+
+Botda `/start` salomlashadi, botga yuborilgan video esa mavjud HLS qayta ishlash oqimiga qo'shiladi. `/videos` oxirgi videolarni va tayyor videolar uchun watch havolalarini ko'rsatadi. Video hajmi Telegram Bot API yuklab olish chegarasiga ko'ra 20 MB bilan cheklangan. Bot boshqa Telegram user ID'lariga va guruh xabarlariga javob bermaydi.
+
 Terminal orqali ham bo'ladi:
 
 ```bash
@@ -64,7 +84,7 @@ Bu holda masofadan yangilash ishlashi uchun managerdagi "Flask node'ni o'rnatish
 
 ## Render + Neon'ga deploy
 
-Render'da manager'ning faqat ko'rish qismi ishlaydi (admin, playlist, `/watch`). Videoni bo'lish va yuklash o'z kompyuteringizda bajariladi; ikkalasi bitta Neon bazasiga ulanadi. Sababi: Render bepul tarifida disk vaqtinchalik, servis 15 daqiqada uxlaydi va resurs kam.
+Manager Render'da, baza Neon'da ishlaydi. Video yuklashni Render'dagi admin orqali ham, o'z kompyuteringizdan ham qilish mumkin; ikkalasi bitta Neon bazasiga ulanadi.
 
 1. **Neon:** <https://neon.tech> da loyiha oching va ulanish satrini (`postgresql://...?sslmode=require`) nusxalang.
 2. **Lokal:** `manager/.env` ga `DATABASE_URL=<ulanish satri>` yozing, so'ng jadvallar va admin foydalanuvchini yarating:
@@ -75,12 +95,18 @@ Render'da manager'ning faqat ko'rish qismi ishlaydi (admin, playlist, `/watch`).
    ```
 
 3. **Render:** New → Blueprint, shu reponi tanlang. `render.yaml` servisni o'zi sozlaydi; faqat `DATABASE_URL` ga Neon ulanish satrini kiritasiz.
-4. **Video qo'shish:** lokalda `python manage.py process_video --path /to/video.mp4 --title "..."`. Tugagach, video Render'dagi `/watch/<uid>/` da ham ko'rinadi.
+4. **Video qo'shish:** Render'dagi admin orqali (kichik videolar) yoki lokalda `python manage.py process_video --path /to/video.mp4 --title "..."` (katta videolar). Ikkala holatda ham video Render'dagi `/watch/<uid>/` da ko'rinadi.
 
 Eslatmalar:
 
 - Lokal SQLite'dagi ma'lumotlar Neon'ga o'zi ko'chmaydi. Ko'chirish uchun `DATABASE_URL` siz `python manage.py dumpdata videos > data.json`, keyin `DATABASE_URL` bilan `python manage.py loaddata data.json`. `data.json` ichida tokenlar bor, uni commit qilmang.
-- Render'da `PROCESSING_ENABLED=0`: "Bo'lish va akkauntlarga yuklash" amali u yerda ishlamaydi va buni xabar qilib aytadi.
+- Render bepul tarifining cheklovlari video yuklashga ta'sir qiladi:
+  - Servis 15 daqiqa so'rov kelmasa uxlaydi va jarayon uziladi. Yuklash tugaguncha admin sahifasini vaqti-vaqti bilan yangilab turing.
+  - Disk vaqtinchalik: restart yoki deploy'da yuklangan fayl o'chadi. Video "Jarayonda" holatida qotib qolsa, faylni qaytadan yuklab, amalni yana bosing.
+  - CPU juda kichik: qayta kodlash kerak bo'lgan (HEVC, ProRes va h.k.) videolar juda sekin ishlaydi. H.264/AAC videolar tez o'tadi.
+  - Katta videolarni (taxminan 300 MB dan yuqori) lokalda yuklash ishonchliroq.
+- Start buyrug'ida bitta worker ishlatiladi (`--workers 1 --threads 4 --worker-class gthread`): fon jarayoni shu jarayon ichida ketadi va uzoq davom etadigan fayl yuklash vaqt chegarasiga urilmaydi.
+- `PROCESSING_ENABLED=0` qilsangiz, bu serverda video bo'lish/yuklash o'chadi va faqat ko'rish qoladi.
 - `DJANGO_DEBUG=0` bo'lganda `DJANGO_SECRET_KEY` majburiy; `render.yaml` uni o'zi yaratadi.
 
 ## Qanday ishlaydi

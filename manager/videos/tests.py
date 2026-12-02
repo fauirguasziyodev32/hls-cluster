@@ -117,6 +117,112 @@ class AutoReloadEndpointTests(TestCase):
         mock_reload.assert_called_once_with(self.acc_due)
 
 
+class TelegramBotTests(TestCase):
+    @override_settings(
+        TELEGRAM_BOT_TOKEN="bot-token",
+        TELEGRAM_ADMIN_ID=12345,
+        TELEGRAM_WEBHOOK_SECRET="webhook-secret",
+    )
+    @patch("videos.views.telegram_bot.handle_message")
+    def test_webhook_requires_secret_and_forwards_update(self, mock_handle):
+        body = {"message": {"from": {"id": 12345}, "chat": {"id": 12345, "type": "private"}, "text": "/start"}}
+        denied = self.client.post("/telegram/webhook/", data=body, content_type="application/json")
+        self.assertEqual(denied.status_code, 403)
+        mock_handle.assert_not_called()
+
+        accepted = self.client.post(
+            "/telegram/webhook/",
+            data=body,
+            content_type="application/json",
+            HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN="webhook-secret",
+        )
+        self.assertEqual(accepted.status_code, 200)
+        mock_handle.assert_called_once()
+
+    @override_settings(TELEGRAM_ADMIN_ID=12345)
+    @patch("videos.telegram_bot.send_message")
+    def test_start_only_answers_configured_admin(self, mock_send):
+        from videos.telegram_bot import handle_message
+
+        request = MagicMock()
+        authorized = {"from": {"id": 12345}, "chat": {"id": 12345, "type": "private"}, "text": "/start"}
+        handle_message(request, authorized)
+        mock_send.assert_called_once()
+        self.assertIn("Salom", mock_send.call_args.args[1])
+
+        mock_send.reset_mock()
+        unauthorized = {"from": {"id": 999}, "chat": {"id": 999, "type": "private"}, "text": "/start"}
+        handle_message(request, unauthorized)
+        mock_send.assert_not_called()
+
+    @override_settings(TELEGRAM_ADMIN_ID=12345, PROCESSING_ENABLED=True)
+    @patch("videos.services.process_in_background")
+    @patch("videos.telegram_bot.save_telegram_video")
+    @patch("videos.telegram_bot.send_message")
+    def test_admin_video_is_saved_and_processing_started(
+        self, mock_send, mock_save, mock_process
+    ):
+        from videos.telegram_bot import handle_message
+
+        video = Video.objects.create(title="Telegram video")
+        mock_save.return_value = video
+        message = {
+            "from": {"id": 12345},
+            "chat": {"id": 12345, "type": "private"},
+            "video": {"file_id": "file-id"},
+        }
+        handle_message(MagicMock(), message)
+        mock_save.assert_called_once_with(message)
+        mock_process.assert_called_once_with(video.pk)
+        self.assertIn(video.uid, mock_send.call_args.args[1])
+
+    @override_settings(TELEGRAM_ADMIN_ID=12345, MANAGER_PUBLIC_URL="https://manager.example")
+    def test_videos_command_lists_ready_video_link(self):
+        from videos.telegram_bot import videos_text
+
+        video = Video.objects.create(title="Test upload")
+        video.status = "ready"
+        video.save(update_fields=["status"])
+        text = videos_text(MagicMock())
+        self.assertIn("Test upload", text)
+        self.assertIn(f"https://manager.example/watch/{video.uid}/", text)
+
+    @override_settings(TELEGRAM_BOT_TOKEN="bot-token")
+    @patch("videos.telegram_bot.requests.get")
+    @patch("videos.telegram_bot._api_request")
+    def test_video_file_is_saved_to_media_storage(self, mock_api, mock_get):
+        import tempfile
+        from django.test import override_settings
+        from videos.telegram_bot import save_telegram_video
+
+        mock_api.return_value = {"file_path": "videos/sample.mp4", "file_size": 11}
+        response = MagicMock()
+        response.iter_content.return_value = [b"video-bytes"]
+        mock_get.return_value = response
+        message = {
+            "video": {"file_id": "file-id", "file_size": 11},
+            "caption": "From Telegram",
+        }
+
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                video = save_telegram_video(message)
+                self.assertEqual(video.title, "From Telegram")
+                with open(video.source.path, "rb") as saved:
+                    self.assertEqual(saved.read(), b"video-bytes")
+
+    @override_settings(TELEGRAM_BOT_TOKEN="bot-token")
+    @patch("videos.telegram_bot._api_request")
+    def test_oversized_video_is_rejected_before_download(self, mock_api):
+        from videos.telegram_bot import TelegramBotError, save_telegram_video
+
+        with self.assertRaises(TelegramBotError):
+            save_telegram_video(
+                {"video": {"file_id": "file-id", "file_size": 20 * 1024 * 1024 + 1}}
+            )
+        mock_api.assert_not_called()
+
+
 class TempMailFallbackTests(TestCase):
     @patch.object(temp_mail.GuerrillaMailClient, "create_inbox", return_value="fallback@guerrillamailblock.com")
     @patch.object(temp_mail.MailTmClient, "create_inbox", side_effect=RuntimeError("Mail.tm down"))
@@ -252,3 +358,43 @@ class SourceCleanupTests(TestCase):
         video.delete()
         self.assertFalse(os.path.exists(path))
         self.assertFalse(os.path.exists(work))
+
+
+class BackgroundProcessingTests(TestCase):
+    """Bir video ikki marta parallel boshlanmasligi va qotib qolgan video qayta boshlanishi."""
+
+    def test_second_start_is_refused_while_running_then_allowed(self):
+        import threading
+        from unittest import mock
+        from videos import services
+
+        release, entered = threading.Event(), threading.Event()
+
+        def slow(video_id):
+            entered.set()
+            release.wait(5)
+
+        with mock.patch.object(services, "process_video", side_effect=slow), \
+                mock.patch.object(services, "close_old_connections"):
+            self.assertTrue(services.process_in_background(123))
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(services.is_running(123))
+            self.assertFalse(services.process_in_background(123))
+            release.set()
+            for _ in range(100):
+                if not services.is_running(123):
+                    break
+                threading.Event().wait(0.02)
+            self.assertFalse(services.is_running(123))
+            self.assertTrue(services.process_in_background(123))
+            release.set()
+
+    def test_missing_tool_gives_clear_error(self):
+        import tempfile
+        from videos import services
+        from videos.models import Video
+
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as f, override_settings(FFPROBE_BIN="no-such-ffprobe-bin"):
+            video = Video.objects.create(title="t", source_path=f.name)
+            with self.assertRaisesMessage(services.ProcessError, "no-such-ffprobe-bin"):
+                services.split(video)

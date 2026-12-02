@@ -98,7 +98,13 @@ def split(video):
     """ffmpeg bilan .ts segmentlarga bo'ladi va Segment yozuvlarini yaratadi."""
     src = video.input_path()
     if not src or not Path(src).is_file():
-        raise ProcessError(f"Manba fayl topilmadi: {src!r}")
+        raise ProcessError(
+            f"Manba fayl topilmadi: {src!r}. Server qayta ishga tushgan bo'lsa (masalan, Render'da), "
+            "yuklangan fayl o'chib ketadi: videoga faylni qaytadan yuklang."
+        )
+    for tool in (settings.FFMPEG_BIN, settings.FFPROBE_BIN):
+        if not shutil.which(tool):
+            raise ProcessError(f"{tool} bu serverda topilmadi. ffmpeg o'rnatilgan bo'lishi kerak.")
 
     out = workdir(video)
     shutil.rmtree(out, ignore_errors=True)
@@ -248,14 +254,34 @@ def process_video(video_id):
     return video
 
 
+# Shu jarayon ichida hozir ishlanayotgan videolar. Server qayta ishga tushsa bo'shab qoladi,
+# shuning uchun bazada "processing" bo'lib qotib qolgan videoni aniqlash va qayta boshlash mumkin.
+_running = set()
+_running_lock = threading.Lock()
+
+
+def is_running(video_id):
+    with _running_lock:
+        return video_id in _running
+
+
 def process_in_background(video_id):
+    """Videoni fonda ishlaydi. Shu jarayonda allaqachon ishlanayotgan bo'lsa, False qaytaradi."""
+    with _running_lock:
+        if video_id in _running:
+            return False
+        _running.add(video_id)
+
     def run():
         try:
             process_video(video_id)
         finally:
+            with _running_lock:
+                _running.discard(video_id)
             close_old_connections()
 
     threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def remove_from_nodes(video):
