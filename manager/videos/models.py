@@ -312,3 +312,37 @@ def delete_video_files(sender, instance, **kwargs):
                     r2.delete(key)
                 except Exception:
                     pass  # R2'ga ulanib bo'lmasa ham video o'chirilaversin
+
+
+class NotificationSettings(models.Model):
+    """Admin paneldan sozlanadigan Telegram xabarnomalari (bitta yozuv)."""
+
+    enabled = models.BooleanField("Yoqilgan", default=True)
+    bot_token = models.CharField(
+        "Bot token",
+        max_length=128,
+        blank=True,
+        help_text="@BotFather bergan token. Bo'sh qoldirilsa TELEGRAM_BOT_TOKEN muhit o'zgaruvchisi ishlatiladi.",
+    )
+    chat_id = models.CharField(
+        "Chat ID",
+        max_length=64,
+        blank=True,
+        help_text="Xabar boradigan chat/kanal ID (masalan 123456789 yoki -100...). "
+        "Bo'sh bo'lsa TELEGRAM_ADMIN_ID ishlatiladi. Botga avval /start yozing.",
+    )
+    notify_new_server = models.BooleanField("Yangi server yaratilganda", default=True)
+    notify_server_error = models.BooleanField("Server yaratishda xato bo'lganda", default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Telegram xabarnoma sozlamasi"
+        verbose_name_plural = "Telegram xabarnoma sozlamalari"
+
+    def __str__(self):
+        return "Telegram xabarnomalari"
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj

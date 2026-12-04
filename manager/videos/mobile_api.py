@@ -328,13 +328,27 @@ def api_video_detail(request, uid):
     user, denied = _require_user(request)
     if denied:
         return denied
+    if request.method == "DELETE":
+        return _cancel_upload(user, uid)
     if request.method != "GET":
-        return _method_not_allowed(["GET"])
+        return _method_not_allowed(["GET", "DELETE"])
     video = get_object_or_404(Video.objects.select_related("owner"), uid=uid, status="ready")
     if video.visibility != "public" and video.owner_id != user.pk:
         return JsonResponse({"error": "Video topilmadi"}, status=404)
     services.backfill_in_background([video])
     return JsonResponse({"video": _video_data(request, video, user)})
+
+
+def _cancel_upload(user, uid):
+    """Egasi hali ishlanmagan yuklashni bekor qiladi: R2'dagi fayl va yozuv o'chiriladi."""
+    video = get_object_or_404(Video, uid=uid, owner=user)
+    if video.status != "new" or services.is_running(video.pk):
+        return JsonResponse({"error": "Faqat ishlanmagan yuklashni bekor qilish mumkin"}, status=409)
+    try:
+        services.discard_upload(video)
+    except r2.R2Error as exc:
+        return JsonResponse({"error": str(exc)}, status=502)
+    return JsonResponse({"deleted": True})
 
 
 @csrf_exempt
@@ -475,6 +489,10 @@ def api_video_upload(request):
     short_preference = data.get("is_short")
     if short_preference is not None and not isinstance(short_preference, bool):
         return JsonResponse({"error": "is_short true, false yoki null bo'lishi kerak"}, status=400)
+
+    # Eski, tashlab ketilgan yuklashlarni fonda tozalab turamiz (30 daqiqada ko'pi bilan bir marta).
+    if settings.AUTO_CLEANUP_UPLOADS:
+        services.cleanup_in_background()
 
     key = r2.new_key(filename)
     video = Video.objects.create(

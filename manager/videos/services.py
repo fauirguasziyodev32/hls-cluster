@@ -6,11 +6,13 @@ import subprocess
 import threading
 import time
 import traceback
+from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
+from django.utils import timezone
 
 from . import cronjob_service, pa, pa_provisioner, r2
 from .models import Account, CronJobAccount, Segment, Video
@@ -322,6 +324,7 @@ def _auto_provision_account(video):
     account = pa_provisioner.provision_account(
         quota_mb=settings.PA_AUTO_QUOTA_MB,
         deploy=True,
+        reason=f"“{video.title}” ({video.uid}) videosi uchun joy yetmadi",
     )
     if settings.AUTO_SETUP_CRONJOB and CronJobAccount.objects.filter(is_active=True).exists():
         try:
@@ -580,6 +583,69 @@ def backfill_in_background(videos):
 
     threading.Thread(target=run, daemon=True).start()
     return len(ids)
+
+
+# --- Tashlab ketilgan yuklashlarni tozalash ---
+# Ilova R2'ga fayl yuklashni boshlab, keyin internet uzilsa yoki ilova yopilsa, bazada
+# "new" holatdagi video va (yuklash tugagan bo'lsa) R2'da egasiz fayl qoladi.
+# Presigned URL 1 soatda eskiradi, shuning uchun 2 soatdan eski bunday yozuvlar o'chiriladi.
+ABANDONED_UPLOAD_AGE = timedelta(hours=2)
+CLEANUP_INTERVAL_SECONDS = 30 * 60
+_last_cleanup = 0.0
+_cleanup_lock = threading.Lock()
+
+
+def discard_upload(video):
+    """Ishlanmagan yuklashni R2'dan va bazadan o'chiradi (R2 xatosi bo'lsa — R2Error)."""
+    # Avval R2'dan o'zimiz o'chiramiz: xato bo'lsa yozuv qoladi va keyingi safar yana urinamiz.
+    # (post_delete signali R2 xatolarini yutib yuboradi.)
+    if video.source_key and r2.enabled():
+        r2.delete(video.source_key)
+    video.source_key = ""  # signal qayta o'chirmasin
+    video.delete()
+
+
+def cleanup_abandoned_uploads(older_than=ABANDONED_UPLOAD_AGE):
+    """Eski, hech qachon ishlanmagan mobil yuklashlarni o'chiradi. (o'chirildi, xato) qaytaradi."""
+    cutoff = timezone.now() - older_than
+    stale = Video.objects.filter(
+        status="new",
+        owner__isnull=False,
+        created_at__lt=cutoff,
+        segments__isnull=True,
+    ).exclude(source_key="")
+    removed = failed = 0
+    for video in stale:
+        if is_running(video.pk):
+            continue
+        try:
+            discard_upload(video)
+            removed += 1
+        except Exception:
+            failed += 1
+            traceback.print_exc()
+    return removed, failed
+
+
+def cleanup_in_background():
+    """Ko'pi bilan har 30 daqiqada bir marta fonda tozalash (so'rovlarni sekinlashtirmaydi)."""
+    global _last_cleanup
+    with _cleanup_lock:
+        now = time.monotonic()
+        if _last_cleanup and now - _last_cleanup < CLEANUP_INTERVAL_SECONDS:
+            return False
+        _last_cleanup = now
+
+    def run():
+        try:
+            cleanup_abandoned_uploads()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            close_old_connections()
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def remove_from_nodes(video):

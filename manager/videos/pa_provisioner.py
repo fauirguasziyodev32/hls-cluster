@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db import IntegrityError, close_old_connections
 from django.utils import timezone
 
-from . import cronjob_service, pa
+from . import cronjob_service, notify, pa
 from .models import Account, CronJobAccount, ProvisionJob
 from .temp_mail import create_temp_mail
 
@@ -174,8 +174,22 @@ def provision_account(
     region="us",
     deploy=True,
     reload_interval_days=7,
+    reason="",
 ):
-    """Yangi PythonAnywhere akkaunt ochadi, bazaga yozadi va Flask node'ni deploy qiladi."""
+    """Yangi PythonAnywhere akkaunt ochadi, bazaga yozadi va Flask node'ni deploy qiladi.
+
+    Natija (yaratildi yoki xato) admin sozlagan Telegram chatga xabar qilinadi.
+    """
+    try:
+        account = _create_account(quota_mb, password, region, deploy, reload_interval_days)
+    except Exception as exc:
+        notify.server_failed(exc, reason)
+        raise
+    notify.server_created(account, reason)
+    return account
+
+
+def _create_account(quota_mb, password, region, deploy, reload_interval_days):
     quota_mb = quota_mb or settings.PA_AUTO_QUOTA_MB
     password = password or settings.PA_DEFAULT_PASSWORD
 
@@ -238,6 +252,7 @@ def _provision_single(title, quota_mb, password, interval_days, setup_cron):
             password=password,
             deploy=True,
             reload_interval_days=interval_days,
+            reason=f"Admin panel: {title}" if title else "Admin panel",
         )
         if setup_cron and CronJobAccount.objects.filter(is_active=True).exists():
             try:

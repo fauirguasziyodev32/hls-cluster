@@ -8,12 +8,13 @@ from uuid import UUID
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from videos import cronjob_service, pa, pa_provisioner, services, temp_mail
+from videos import cronjob_service, pa, pa_provisioner, r2, services, temp_mail
 from videos.models import (
     Account,
     AppUser,
     AutoReloadJob,
     CronJobAccount,
+    NotificationSettings,
     ProvisionJob,
     Segment,
     Video,
@@ -1441,3 +1442,138 @@ class BackfillInBackgroundTests(BackfillMediaTests.__base__):
         with patch.object(services, "backfill_media") as backfill:
             self.assertEqual(services.backfill_in_background([self._video()]), 0)
         backfill.assert_not_called()
+
+
+class _SyncNotifyThread:
+    def __init__(self, target, daemon=None):
+        self.target = target
+
+    def start(self):
+        self.target()
+
+
+class NotifyTests(TestCase):
+    def setUp(self):
+        self.config = NotificationSettings.load()
+        self.config.bot_token = "123:abc"
+        self.config.chat_id = "555"
+        self.config.save()
+        p = patch("videos.notify.threading.Thread", _SyncNotifyThread)
+        p.start()
+        self.addCleanup(p.stop)
+        self.account = Account.objects.create(username="node7", api_token="t", quota_mb=500)
+
+    def _ok(self):
+        return MagicMock(json=MagicMock(return_value={"ok": True}), status_code=200)
+
+    def test_new_server_message_goes_to_configured_chat(self):
+        from videos import notify
+
+        with patch("videos.notify.requests.post", return_value=self._ok()) as post:
+            notify.server_created(self.account, "joy yetmadi")
+        url = post.call_args.args[0]
+        body = post.call_args.kwargs["json"]
+        self.assertIn("bot123:abc/sendMessage", url)
+        self.assertEqual(body["chat_id"], "555")
+        self.assertIn("node7", body["text"])
+        self.assertIn("joy yetmadi", body["text"])
+
+    def test_disabled_or_unconfigured_sends_nothing(self):
+        from videos import notify
+
+        self.config.notify_new_server = False
+        self.config.save()
+        with patch("videos.notify.requests.post") as post:
+            notify.server_created(self.account)
+        post.assert_not_called()
+
+        self.config.notify_new_server = True
+        self.config.bot_token = ""
+        self.config.save()
+        with override_settings(TELEGRAM_BOT_TOKEN=""), patch("videos.notify.requests.post") as post:
+            notify.server_created(self.account)
+        post.assert_not_called()
+
+    def test_telegram_failure_never_raises(self):
+        from videos import notify
+
+        with patch("videos.notify.requests.post", side_effect=notify.requests.ConnectionError()):
+            notify.server_failed(RuntimeError("PA javob bermadi"))
+
+    def test_provision_account_reports_success_and_failure(self):
+        with patch.object(pa_provisioner, "_create_account", return_value=self.account), \
+                patch("videos.notify.server_created") as created:
+            pa_provisioner.provision_account(reason="test")
+        created.assert_called_once_with(self.account, "test")
+
+        with patch.object(pa_provisioner, "_create_account", side_effect=pa_provisioner.ProvisionError("x")), \
+                patch("videos.notify.server_failed") as failed:
+            with self.assertRaises(pa_provisioner.ProvisionError):
+                pa_provisioner.provision_account(reason="test")
+        self.assertEqual(failed.call_args.args[1], "test")
+
+    def test_admin_settings_page_and_test_button(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_superuser("admin", "a@example.com", "pw")
+        self.client.login(username="admin", password="pw")
+        response = self.client.get("/admin/videos/notificationsettings/")
+        self.assertRedirects(response, f"/admin/videos/notificationsettings/{self.config.pk}/change/")
+        page = self.client.get(f"/admin/videos/notificationsettings/{self.config.pk}/change/")
+        self.assertContains(page, "Test xabar yuborish")
+        with patch("videos.notify.requests.post", return_value=self._ok()) as post:
+            self.client.get("/admin/videos/notificationsettings/test/")
+        post.assert_called_once()
+
+
+class UploadCleanupTests(TestCase):
+    def setUp(self):
+        self.user = AppUser.objects.create()
+        patches = [
+            patch.object(services.r2, "enabled", return_value=True),
+            patch.object(services.r2, "delete"),
+        ]
+        self.r2_delete = patches[1].start()
+        patches[0].start()
+        for p in patches:
+            self.addCleanup(p.stop)
+
+    def _video(self, hours_ago, **kw):
+        video = Video.objects.create(title="v", owner=self.user, source_key=f"sources/{hours_ago}.mp4", **kw)
+        Video.objects.filter(pk=video.pk).update(created_at=timezone.now() - timedelta(hours=hours_ago))
+        return video
+
+    def test_only_old_unprocessed_mobile_uploads_are_removed(self):
+        old = self._video(3)
+        fresh = self._video(0.5)
+        ready = self._video(5, status="ready")
+        admin_upload = Video.objects.create(title="admin", source_key="sources/admin.mp4")
+        Video.objects.filter(pk=admin_upload.pk).update(created_at=timezone.now() - timedelta(days=1))
+
+        removed, failed = services.cleanup_abandoned_uploads()
+
+        self.assertEqual((removed, failed), (1, 0))
+        self.r2_delete.assert_called_once_with(old.source_key)
+        self.assertFalse(Video.objects.filter(pk=old.pk).exists())
+        for kept in (fresh, ready, admin_upload):
+            self.assertTrue(Video.objects.filter(pk=kept.pk).exists())
+
+    def test_r2_error_keeps_record_for_next_try(self):
+        video = self._video(3)
+        self.r2_delete.side_effect = r2.R2Error("503")
+        self.assertEqual(services.cleanup_abandoned_uploads(), (0, 1))
+        self.assertTrue(Video.objects.filter(pk=video.pk).exists())
+
+    def test_owner_can_cancel_unprocessed_upload(self):
+        response = self.client.post("/api/v2/session/")
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {response.json()['access_token']}"}
+        owner = AppUser.objects.get(pk=response.json()["user_id"])
+        mine = Video.objects.create(title="m", owner=owner, source_key="sources/m.mp4")
+        other = Video.objects.create(title="o", owner=self.user, source_key="sources/o.mp4")
+        done = Video.objects.create(title="d", owner=owner, status="ready")
+
+        self.assertEqual(self.client.delete(f"/api/v2/videos/{mine.uid}/", **headers).status_code, 200)
+        self.r2_delete.assert_called_once_with("sources/m.mp4")
+        self.assertFalse(Video.objects.filter(pk=mine.pk).exists())
+        self.assertEqual(self.client.delete(f"/api/v2/videos/{other.uid}/", **headers).status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/v2/videos/{done.uid}/", **headers).status_code, 409)

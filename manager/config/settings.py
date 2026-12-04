@@ -122,6 +122,8 @@ NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev
 NODE_PYTHON_VERSION = "python310"                      # PythonAnywhere web app versiyasi
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
+# Yangi yuklash so'ralganda eski, tugallanmagan yuklashlarni R2 va bazadan fonda tozalash.
+AUTO_CLEANUP_UPLOADS = os.environ.get("AUTO_CLEANUP_UPLOADS", "1") == "1" and "test" not in sys.argv
 # Feed/detail so'rovida davomiyligi yoki muqovasi yo'q eski videolarni fonda to'ldirish.
 AUTO_BACKFILL_MEDIA = os.environ.get("AUTO_BACKFILL_MEDIA", "1") == "1" and "test" not in sys.argv
 

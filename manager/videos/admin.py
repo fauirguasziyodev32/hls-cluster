@@ -9,8 +9,8 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 
-from . import cronjob_service, pa, pa_provisioner, r2, services
-from .models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, Video
+from . import cronjob_service, notify, pa, pa_provisioner, r2, services
+from .models import Account, AutoReloadJob, CronJobAccount, NotificationSettings, ProvisionJob, Video
 
 
 class VideoAdminForm(forms.ModelForm):
@@ -206,6 +206,64 @@ class ProvisionJobAdmin(admin.ModelAdmin):
     @admin.display(description="Natija")
     def short_log(self, obj):
         return obj.log[:120]
+
+
+class NotificationSettingsForm(forms.ModelForm):
+    class Meta:
+        model = NotificationSettings
+        fields = "__all__"
+        widgets = {"bot_token": forms.PasswordInput(render_value=True)}
+
+
+@admin.register(NotificationSettings)
+class NotificationSettingsAdmin(admin.ModelAdmin):
+    """Bitta sozlama yozuvi: ro'yxat o'rniga to'g'ridan-to'g'ri tahrirlash sahifasi ochiladi."""
+
+    form = NotificationSettingsForm
+    fieldsets = [
+        (None, {"fields": ["enabled", "bot_token", "chat_id", "test_message"]}),
+        ("Qachon xabar yuborilsin", {"fields": ["notify_new_server", "notify_server_error"]}),
+    ]
+    readonly_fields = ["test_message"]
+
+    def has_add_permission(self, request):
+        return not NotificationSettings.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        obj = NotificationSettings.load()
+        return redirect(reverse("admin:videos_notificationsettings_change", args=[obj.pk]))
+
+    def get_urls(self):
+        custom = [
+            path(
+                "test/",
+                self.admin_site.admin_view(self.send_test),
+                name="videos_notificationsettings_test",
+            )
+        ]
+        return custom + super().get_urls()
+
+    @admin.display(description="Tekshirish")
+    def test_message(self, obj):
+        url = reverse("admin:videos_notificationsettings_test")
+        return format_html(
+            '<a class="button" href="{}">Test xabar yuborish</a>'
+            '<p class="help">Avval sozlamani saqlang, keyin bosing.</p>',
+            url,
+        )
+
+    def send_test(self, request):
+        obj = NotificationSettings.load()
+        try:
+            notify.send_now("✅ Tomosha: Telegram xabarnomalari ishlayapti.", obj)
+        except notify.NotifyError as exc:
+            self.message_user(request, f"Yuborilmadi: {exc}", messages.ERROR)
+        else:
+            self.message_user(request, "Test xabar yuborildi.", messages.SUCCESS)
+        return redirect(reverse("admin:videos_notificationsettings_change", args=[obj.pk]))
 
 
 @admin.register(Video)
