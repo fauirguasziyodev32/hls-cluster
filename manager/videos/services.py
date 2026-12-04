@@ -4,6 +4,7 @@ import math
 import shutil
 import subprocess
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -198,8 +199,11 @@ def split(video):
         Segment.objects.bulk_create(segments)
 
 
-def generate_thumbnail(video):
-    """Manbadan preview kadr olib, R2 yoki lokal media storage'ga saqlaydi."""
+def generate_thumbnail(video, source=None, seek=None):
+    """Manbadan preview kadr olib, R2 yoki lokal media storage'ga saqlaydi.
+
+    `source` berilmasa asl fayl ishlatiladi; `seek` — kadr olinadigan soniya.
+    """
     out = workdir(video)
     out.mkdir(parents=True, exist_ok=True)
     thumbnail_path = out / "thumbnail.jpg"
@@ -210,7 +214,9 @@ def generate_thumbnail(video):
             "-loglevel",
             "error",
             "-i",
-            resolve_source(video),
+            source or resolve_source(video),
+            # -ss kirishdan keyin: oldin qo'yilsa ffmpeg 8 mjpeg rang diapazoni xatosini beradi.
+            *(["-ss", f"{seek:.2f}"] if seek else []),
             "-frames:v",
             "1",
             "-vf",
@@ -243,6 +249,56 @@ def generate_thumbnail(video):
         video.thumbnail.save(f"{video.uid}.jpg", ContentFile(content), save=False)
         video.save(update_fields=["thumbnail", "thumbnail_key"])
 
+
+
+def needs_backfill(video):
+    return not video.duration_seconds or not (video.thumbnail or video.thumbnail_key)
+
+
+def backfill_media(video, thumbnail=True):
+    """Tayyor video uchun yo'q davomiylik, Shorts belgisi va muqovani segmentlardan tiklaydi.
+
+    Asl fayl ishlovdan keyin o'chirilgan eski videolar uchun: davomiylik — segmentlar
+    yig'indisi, o'lcham va muqova — node'dagi birinchi .ts segment. O'zgargan
+    maydonlar ro'yxatini qaytaradi.
+    """
+    if video.status != "ready":
+        raise ProcessError("Faqat tayyor (ready) videolarni to'ldirish mumkin")
+    segments = list(video.segments.select_related("account").order_by("index"))
+    if not segments:
+        raise ProcessError("Videoning segmentlari topilmadi")
+    first = segments[0]
+    if first.account is None:
+        raise ProcessError("Birinchi segment hech bir node'ga biriktirilmagan")
+
+    changed = []
+    if not video.duration_seconds:
+        duration = sum(s.duration for s in segments)
+        video.duration_seconds = duration
+        fields = ["duration_seconds"]
+        # ffprobe bo'lmasa ham davomiylik segmentlardan chiqadi; Shorts belgisi o'zgarmaydi.
+        if _tool_available(settings.FFPROBE_BIN):
+            stream, _ = probe(first.url())
+            width, height = int(stream["width"]), int(stream["height"])
+            if _rotation(stream) in {90, 270}:
+                width, height = height, width
+            video.is_short = height > width and duration <= 60
+            fields.append("is_short")
+        video.save(update_fields=fields)
+        changed += fields
+
+    if (
+        thumbnail
+        and not (video.thumbnail or video.thumbnail_key)
+        and _tool_available(settings.FFMPEG_BIN)
+    ):
+        try:
+            # Birinchi kadr ko'pincha qora bo'ladi — segment o'rtasidan (≤1 s) olamiz.
+            generate_thumbnail(video, source=first.url(), seek=min(1.0, first.duration / 2))
+        finally:
+            shutil.rmtree(workdir(video), ignore_errors=True)
+        changed.append("thumbnail")
+    return changed
 
 def _auto_provision_account(video):
     """Video hajmi uchun yangi PythonAnywhere akkaunt ochadi va cronjob ulaydi."""
@@ -450,6 +506,63 @@ def process_in_background(video_id):
 
     threading.Thread(target=run, daemon=True).start()
     return True
+
+
+def _tool_available(binary):
+    return bool(binary) and shutil.which(binary) is not None
+
+
+# Avtomatik to'ldirish: feed/detail so'rovlarida ma'lumoti yo'q videolar fonda tiklanadi.
+# Xato bo'lsa, shu video bir muddat qayta urinilmaydi (har so'rovda ffmpeg yurmasin).
+BACKFILL_RETRY_SECONDS = 3600
+_backfill_failed = {}
+
+
+def backfill_in_background(videos):
+    """Ma'lumoti yetishmayotgan videolarni bitta fon oqimida to'ldiradi.
+
+    Boshlangan videolar soni qaytariladi. Allaqachon ishlanayotgan yoki yaqinda
+    xato bergan videolar o'tkazib yuboriladi.
+    """
+    if not getattr(settings, "AUTO_BACKFILL_MEDIA", False):
+        return 0
+    now = time.monotonic()
+    ids = []
+    with _running_lock:
+        for video in videos:
+            key = f"backfill:{video.pk}"
+            if key in _running or not needs_backfill(video):
+                continue
+            if now - _backfill_failed.get(video.pk, -BACKFILL_RETRY_SECONDS) < BACKFILL_RETRY_SECONDS:
+                continue
+            _running.add(key)
+            ids.append(video.pk)
+    if not ids:
+        return 0
+
+    def run():
+        try:
+            for pk in ids:
+                try:
+                    video = Video.objects.get(pk=pk)
+                    if needs_backfill(video):
+                        backfill_media(video)
+                    if needs_backfill(video):
+                        # Masalan, serverda ffmpeg yo'q — muqova chiqmadi; keyinroq qayta urinamiz.
+                        _backfill_failed[pk] = time.monotonic()
+                    else:
+                        _backfill_failed.pop(pk, None)
+                except Exception:
+                    _backfill_failed[pk] = time.monotonic()
+                    traceback.print_exc()
+                finally:
+                    with _running_lock:
+                        _running.discard(f"backfill:{pk}")
+        finally:
+            close_old_connections()
+
+    threading.Thread(target=run, daemon=True).start()
+    return len(ids)
 
 
 def remove_from_nodes(video):

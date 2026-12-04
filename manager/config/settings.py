@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -121,6 +122,8 @@ NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev
 NODE_PYTHON_VERSION = "python310"                      # PythonAnywhere web app versiyasi
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
+# Feed/detail so'rovida davomiyligi yoki muqovasi yo'q eski videolarni fonda to'ldirish.
+AUTO_BACKFILL_MEDIA = os.environ.get("AUTO_BACKFILL_MEDIA", "1") == "1" and "test" not in sys.argv
 
 # --- Avtomatik PythonAnywhere akkaunt yaratish ---
 PA_USERNAME_PREFIX = os.environ.get("PA_USERNAME_PREFIX", "ziyodev")

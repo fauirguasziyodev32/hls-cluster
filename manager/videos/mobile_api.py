@@ -304,13 +304,15 @@ def api_feed(request):
     if page_number < 1 or page_size < 1 or page_size > 50:
         return JsonResponse({"error": "page >= 1 va page_size 1..50 bo'lishi kerak"}, status=400)
     page = Paginator(videos, page_size).get_page(page_number)
+    videos = list(page.object_list)
+    services.backfill_in_background(videos)
     return JsonResponse(
         {
             "kind": kind,
             "count": page.paginator.count,
             "page": page.number,
             "page_size": page_size,
-            "results": [_video_data(request, video, user) for video in page.object_list],
+            "results": [_video_data(request, video, user) for video in videos],
         }
     )
 
@@ -325,6 +327,7 @@ def api_video_detail(request, uid):
     video = get_object_or_404(Video.objects.select_related("owner"), uid=uid, status="ready")
     if video.visibility != "public" and video.owner_id != user.pk:
         return JsonResponse({"error": "Video topilmadi"}, status=404)
+    services.backfill_in_background([video])
     return JsonResponse({"video": _video_data(request, video, user)})
 
 

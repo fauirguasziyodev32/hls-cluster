@@ -1181,3 +1181,177 @@ class MediaDetailsTests(TestCase):
     )
     def test_landscape_video_is_not_classified_as_short(self, run):
         self.assertEqual(services.media_details("clip.mp4"), (20.0, False))
+
+
+class BackfillMediaTests(TestCase):
+    """Eski (asl fayli o'chirilgan) videolar uchun davomiylik va muqovani tiklash."""
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        ov = override_settings(MEDIA_ROOT=self.tmp.name, HLS_WORK_DIR=self.tmp.name + "/hls")
+        ov.enable()
+        self.addCleanup(ov.disable)
+        self.account = Account.objects.create(username="backfillnode", api_token="tok")
+        tools = patch.object(services, "_tool_available", return_value=True)
+        tools.start()
+        self.addCleanup(tools.stop)
+
+    def _video(self, durations=(4.0, 4.0, 2.5), **kwargs):
+        video = Video.objects.create(title="Eski video", status="ready", **kwargs)
+        for i, d in enumerate(durations):
+            Segment.objects.create(
+                video=video, index=i, filename=f"seg_{i:05d}.ts", duration=d,
+                size=1000, account=self.account, uploaded=True,
+            )
+        return video
+
+    def _stream(self, width, height):
+        return ({"codec_type": "video", "width": width, "height": height}, None)
+
+    def test_duration_is_sum_of_segments_and_thumbnail_uses_first_segment(self):
+        video = self._video()
+        with patch.object(services, "probe", return_value=self._stream(1280, 720)) as probe, \
+                patch.object(services, "generate_thumbnail") as thumb:
+            changed = services.backfill_media(video)
+        video.refresh_from_db()
+        self.assertAlmostEqual(video.duration_seconds, 10.5)
+        self.assertFalse(video.is_short)
+        first_url = f"{self.account.base_url}/hls/{video.uid}/seg_00000.ts"
+        probe.assert_called_once_with(first_url)
+        thumb.assert_called_once_with(video, source=first_url, seek=1.0)
+        self.assertEqual(changed, ["duration_seconds", "is_short", "thumbnail"])
+
+    def test_short_portrait_video_is_marked_short(self):
+        video = self._video(durations=(4.0, 4.0))
+        with patch.object(services, "probe", return_value=self._stream(720, 1280)), \
+                patch.object(services, "generate_thumbnail"):
+            services.backfill_media(video)
+        video.refresh_from_db()
+        self.assertTrue(video.is_short)
+
+    def test_rotated_phone_video_counts_as_portrait(self):
+        video = self._video(durations=(5.0,))
+        stream = {"codec_type": "video", "width": 1920, "height": 1080,
+                  "side_data_list": [{"rotation": -90}]}
+        with patch.object(services, "probe", return_value=(stream, None)), \
+                patch.object(services, "generate_thumbnail"):
+            services.backfill_media(video)
+        video.refresh_from_db()
+        self.assertTrue(video.is_short)
+
+    def test_existing_values_are_kept(self):
+        video = self._video(duration_seconds=99.0, thumbnail_key="thumbnails/x.jpg")
+        with patch.object(services, "probe") as probe, \
+                patch.object(services, "generate_thumbnail") as thumb:
+            changed = services.backfill_media(video)
+        self.assertEqual(changed, [])
+        probe.assert_not_called()
+        thumb.assert_not_called()
+
+    def test_short_first_segment_seeks_to_its_middle(self):
+        video = self._video(durations=(0.8, 4.0), duration_seconds=4.8)
+        with patch.object(services, "generate_thumbnail") as thumb:
+            services.backfill_media(video)
+        self.assertEqual(thumb.call_args.kwargs["seek"], 0.4)
+
+    def test_not_ready_video_is_rejected(self):
+        video = self._video()
+        video.status = "processing"
+        video.save(update_fields=["status"])
+        with self.assertRaises(services.ProcessError):
+            services.backfill_media(video)
+
+    def test_command_dry_run_changes_nothing(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        video = self._video()
+        out = StringIO()
+        with patch.object(services, "probe") as probe:
+            call_command("backfill_media", "--dry-run", stdout=out)
+        self.assertIn(video.uid, out.getvalue())
+        self.assertIn("davomiylik, muqova", out.getvalue())
+        probe.assert_not_called()
+        video.refresh_from_db()
+        self.assertIsNone(video.duration_seconds)
+
+    def test_command_skips_complete_videos_and_reports_errors(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        self._video(duration_seconds=5.0, thumbnail_key="thumbnails/done.jpg")
+        broken = self._video()
+        out, err = StringIO(), StringIO()
+        with patch.object(services, "probe", side_effect=services.ProcessError("node javob bermadi")):
+            call_command("backfill_media", stdout=out, stderr=err)
+        self.assertIn(broken.uid, err.getvalue())
+        self.assertIn("0 ta to'ldirildi, 1 ta xato", out.getvalue())
+
+    def test_without_ffmpeg_only_duration_is_filled(self):
+        video = self._video()
+        with patch.object(services, "_tool_available", return_value=False), \
+                patch.object(services, "probe") as probe, \
+                patch.object(services, "generate_thumbnail") as thumb:
+            changed = services.backfill_media(video)
+        video.refresh_from_db()
+        self.assertAlmostEqual(video.duration_seconds, 10.5)
+        self.assertEqual(changed, ["duration_seconds"])
+        probe.assert_not_called()
+        thumb.assert_not_called()
+
+
+class _SyncThread:
+    def __init__(self, target, daemon=None):
+        self.target = target
+
+    def start(self):
+        self.target()
+
+
+@override_settings(AUTO_BACKFILL_MEDIA=True)
+class BackfillInBackgroundTests(BackfillMediaTests.__base__):
+    def setUp(self):
+        self.account = Account.objects.create(username="autonode", api_token="tok")
+        services._backfill_failed.clear()
+        self.addCleanup(services._backfill_failed.clear)
+        for target, value in (
+            (services.threading, ("Thread", _SyncThread)),
+            (services, ("close_old_connections", lambda: None)),
+        ):
+            p = patch.object(target, value[0], value[1])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _video(self, **kwargs):
+        video = Video.objects.create(title="Eski", status="ready", **kwargs)
+        Segment.objects.create(
+            video=video, index=0, filename="seg_00000.ts", duration=6.0,
+            size=1, account=self.account, uploaded=True,
+        )
+        return video
+
+    def test_runs_for_incomplete_videos_only(self):
+        old = self._video()
+        self._video(duration_seconds=3.0, thumbnail_key="thumbnails/ok.jpg")
+        with patch.object(services, "backfill_media") as backfill:
+            started = services.backfill_in_background(list(Video.objects.all()))
+        self.assertEqual(started, 1)
+        self.assertEqual(backfill.call_args.args[0].pk, old.pk)
+
+    def test_failed_video_waits_before_retry(self):
+        video = self._video()
+        with patch.object(services, "backfill_media", side_effect=services.ProcessError("x")), \
+                patch("traceback.print_exc"):
+            self.assertEqual(services.backfill_in_background([video]), 1)
+            self.assertEqual(services.backfill_in_background([video]), 0)
+
+    @override_settings(AUTO_BACKFILL_MEDIA=False)
+    def test_can_be_disabled(self):
+        with patch.object(services, "backfill_media") as backfill:
+            self.assertEqual(services.backfill_in_background([self._video()]), 0)
+        backfill.assert_not_called()
