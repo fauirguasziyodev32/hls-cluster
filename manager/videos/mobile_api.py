@@ -1,4 +1,5 @@
 import json
+import logging
 import secrets
 import smtplib
 from datetime import timedelta
@@ -20,6 +21,8 @@ from django.views.decorators.csrf import csrf_exempt
 
 from . import r2, services
 from .models import AppUser, Video, VideoLike, WatchHistory
+
+logger = logging.getLogger(__name__)
 
 MAX_TAGS = 20
 MAX_TAG_LENGTH = 32
@@ -219,7 +222,11 @@ def api_email_verification_send(request):
             [user.email],
             fail_silently=False,
         )
-    except (OSError, smtplib.SMTPException, ValueError):
+    except (OSError, smtplib.SMTPException, ValueError) as exc:
+        logger.error(
+            "Email tasdiqlash kodini yuborib bo'lmadi (host=%s port=%s from=%s to=%s): %r",
+            settings.EMAIL_HOST, settings.EMAIL_PORT, settings.DEFAULT_FROM_EMAIL, user.email, exc,
+        )
         sent = 0
     if sent != 1:
         user.email_verification_code_hash = ""
