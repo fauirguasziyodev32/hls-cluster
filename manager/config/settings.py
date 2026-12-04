@@ -181,8 +181,14 @@ except ValueError as exc:
     raise ImproperlyConfigured("TELEGRAM_ADMIN_ID musbat son bo'lishi kerak.") from exc
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
 TELEGRAM_WEBHOOK_URL = os.environ.get("TELEGRAM_WEBHOOK_URL", "").strip()
-if TELEGRAM_BOT_TOKEN:
-    if not TELEGRAM_ADMIN_ID or TELEGRAM_ADMIN_ID < 1:
-        raise ImproperlyConfigured("Telegram bot uchun TELEGRAM_ADMIN_ID ni sozlang.")
-    if not TELEGRAM_WEBHOOK_SECRET or len(TELEGRAM_WEBHOOK_SECRET) > 256:
-        raise ImproperlyConfigured("Telegram bot uchun 1-256 belgili TELEGRAM_WEBHOOK_SECRET ni sozlang.")
+if TELEGRAM_BOT_TOKEN and not TELEGRAM_WEBHOOK_SECRET:
+    # Alohida sir berilmagan bo'lsa SECRET_KEY'dan barqaror sir hosil qilamiz.
+    import hashlib as _hashlib
+
+    TELEGRAM_WEBHOOK_SECRET = _hashlib.sha256(f"tg-webhook:{SECRET_KEY}".encode()).hexdigest()
+if len(TELEGRAM_WEBHOOK_SECRET) > 256:
+    raise ImproperlyConfigured("TELEGRAM_WEBHOOK_SECRET 256 belgidan oshmasin.")
+# Admin ID endi admin paneldan (Telegram sozlamalari -> Admin Telegram ID) kiritiladi;
+# TELEGRAM_ADMIN_ID faqat zaxira sifatida qoladi.
+# Bot webhook'i birinchi so'rovda avtomatik o'rnatiladi.
+TELEGRAM_AUTO_WEBHOOK = TELEGRAM_BOT_TOKEN != "" and os.environ.get("TELEGRAM_AUTO_WEBHOOK", "1") == "1" and "test" not in sys.argv

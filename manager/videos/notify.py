@@ -21,9 +21,8 @@ class NotifyError(Exception):
 
 def _target(config):
     token = (config.bot_token or settings.TELEGRAM_BOT_TOKEN or "").strip()
-    chat_id = (config.chat_id or "").strip() or (
-        str(settings.TELEGRAM_ADMIN_ID) if settings.TELEGRAM_ADMIN_ID else ""
-    )
+    ids = config.admin_id_list()
+    chat_id = (config.chat_id or "").strip() or (str(ids[0]) if ids else "")
     return token, chat_id
 
 

@@ -29,9 +29,14 @@ class VideoAdminForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["visibility"].required = False
+        self.fields["moderation"].required = False
 
     def clean_visibility(self):
         return self.cleaned_data.get("visibility") or "public"
+
+    def clean_moderation(self):
+        # Admin panelda qo'shilgan video odatda darhol tasdiqlangan bo'ladi.
+        return self.cleaned_data.get("moderation") or "approved"
 
 
 @admin.register(Account)
@@ -229,10 +234,36 @@ class NotificationSettingsAdmin(admin.ModelAdmin):
 
     form = NotificationSettingsForm
     fieldsets = [
+        ("Admin bot", {"fields": ["admin_ids", "moderation_enabled", "bot_status"]}),
         (None, {"fields": ["enabled", "bot_token", "chat_id", "test_message"]}),
         ("Qachon xabar yuborilsin", {"fields": ["notify_new_server", "notify_server_error"]}),
     ]
-    readonly_fields = ["test_message"]
+    readonly_fields = ["test_message", "bot_status"]
+
+    @admin.display(description="Bot holati")
+    def bot_status(self, obj):
+        if not settings.TELEGRAM_BOT_TOKEN:
+            return "TELEGRAM_BOT_TOKEN muhit o'zgaruvchisi kiritilmagan."
+        url = reverse("admin:videos_notificationsettings_webhook")
+        return format_html(
+            '<a class="button" href="{}">Botni ulash (webhook)</a>'
+            '<p class="help">Odatda avtomatik ulanadi. Botga /start yozing — menyu chiqadi. '
+            "ID'ingizni bilish uchun botga /id yozing.</p>",
+            url,
+        )
+
+    def setup_webhook(self, request):
+        from . import telegram_bot
+
+        telegram_bot.remember_request(request)
+        obj = NotificationSettings.load()
+        try:
+            url = telegram_bot.setup_webhook()
+        except telegram_bot.TelegramBotError as exc:
+            self.message_user(request, f"Ulanmadi: {exc}", messages.ERROR)
+        else:
+            self.message_user(request, f"Bot ulandi: {url}", messages.SUCCESS)
+        return redirect(reverse("admin:videos_notificationsettings_change", args=[obj.pk]))
 
     def has_add_permission(self, request):
         return not NotificationSettings.objects.exists()
@@ -250,7 +281,12 @@ class NotificationSettingsAdmin(admin.ModelAdmin):
                 "test/",
                 self.admin_site.admin_view(self.send_test),
                 name="videos_notificationsettings_test",
-            )
+            ),
+            path(
+                "webhook/",
+                self.admin_site.admin_view(self.setup_webhook),
+                name="videos_notificationsettings_webhook",
+            ),
         ]
         return custom + super().get_urls()
 
@@ -315,9 +351,20 @@ class AutoProvisionSettingsAdmin(admin.ModelAdmin):
 
 @admin.register(Video)
 class VideoAdmin(admin.ModelAdmin):
-    list_display = ["title", "status", "progress", "watch", "short_log", "created_at"]
+    list_display = ["title", "status", "moderation", "progress", "watch", "short_log", "created_at"]
+    list_filter = ["moderation", "status", "is_short"]
     readonly_fields = ["uid", "status", "log", "view_count", "like_count"]
-    actions = ["process", "remove"]
+    actions = ["process", "remove", "approve", "reject"]
+
+    @admin.action(description="✅ Tasdiqlash (lentaga chiqarish)")
+    def approve(self, request, queryset):
+        n = queryset.update(moderation="approved")
+        self.message_user(request, f"{n} ta video tasdiqlandi.", messages.SUCCESS)
+
+    @admin.action(description="❌ Rad etish (lentadan yashirish)")
+    def reject(self, request, queryset):
+        n = queryset.update(moderation="rejected")
+        self.message_user(request, f"{n} ta video rad etildi.", messages.WARNING)
     form = VideoAdminForm
 
     def get_form(self, request, obj=None, **kwargs):

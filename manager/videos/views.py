@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db.models import Q
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -23,6 +23,11 @@ def playlist(request, uid):
 
 def watch(request, uid):
     video = get_object_or_404(Video, uid=uid, status="ready")
+    # Tasdiqlanmagan videoni faqat admin preview havolasi (imzolangan) bilan ko'rish mumkin.
+    if video.moderation != "approved" and not telegram_bot.valid_preview(
+        uid, request.GET.get("preview", "")
+    ):
+        raise Http404("Video topilmadi")
     nodes = sorted({s.account.base_url for s in video.segments.select_related("account")})
     return render(request, "videos/watch.html", {"video": video, "nodes": nodes})
 
@@ -77,7 +82,7 @@ def reload_due_accounts_api(request):
 def telegram_webhook(request):
     if request.method != "POST":
         return HttpResponse(status=405)
-    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_WEBHOOK_SECRET:
+    if not telegram_bot.bot_token() or not settings.TELEGRAM_WEBHOOK_SECRET:
         return JsonResponse({"ok": False, "error": "Telegram bot sozlanmagan"}, status=503)
 
     given = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
@@ -94,7 +99,9 @@ def telegram_webhook(request):
         return JsonResponse({"ok": False, "error": "Noto'g'ri JSON"}, status=400)
     if not isinstance(update, dict):
         return JsonResponse({"ok": False, "error": "Noto'g'ri update"}, status=400)
-    message = update.get("message")
-    if isinstance(message, dict):
-        telegram_bot.handle_message(request, message)
+    try:
+        telegram_bot.handle_update(request, update)
+    except telegram_bot.TelegramBotError as exc:
+        # Telegram xatoda update'ni qayta-qayta yubormasin: 200 qaytaramiz.
+        return JsonResponse({"ok": False, "error": str(exc)})
     return JsonResponse({"ok": True})

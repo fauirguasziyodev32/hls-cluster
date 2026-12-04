@@ -13,15 +13,15 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, F, OuterRef
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import mailer, r2, services
-from .models import AppUser, Video, VideoLike, WatchHistory
+from . import mailer, r2, services, telegram_bot
+from .models import AppUser, NotificationSettings, Video, VideoLike, WatchHistory
 
 logger = logging.getLogger(__name__)
 
@@ -86,13 +86,15 @@ def _video_data(request, video, user):
         "like_count": video.like_count,
         "liked": liked,
         "status": video.status,
+        # pending — admin tasdig'ini kutmoqda, approved — lentada, rejected — rad etilgan.
+        "moderation": video.moderation,
         "thumbnail_url": request.build_absolute_uri(
             reverse("mobile-video-thumbnail", kwargs={"uid": video.uid})
         )
         if video.thumbnail or video.thumbnail_key
         else None,
         "watch_url": request.build_absolute_uri(reverse("watch", args=[video.uid]))
-        if video.status == "ready"
+        if video.status == "ready" and video.moderation == "approved"
         else None,
         "playlist_url": request.build_absolute_uri(reverse("playlist", args=[video.uid]))
         if video.status == "ready"
@@ -107,10 +109,17 @@ def _video_data(request, video, user):
     }
 
 
+def _visible_to(video, user):
+    """Egasi hammasini ko'radi; boshqalar faqat ochiq va admin tasdiqlagan videoni."""
+    if video.owner_id == user.pk:
+        return True
+    return video.visibility == "public" and video.moderation == "approved"
+
+
 def _feed_queryset(user):
     liked_videos = VideoLike.objects.filter(user=user, video_id=OuterRef("pk"))
     return (
-        Video.objects.filter(status="ready")
+        Video.objects.filter(status="ready", moderation="approved")
         .filter(visibility="public")
         .select_related("owner")
         .annotate(liked_by_user=Exists(liked_videos))
@@ -334,8 +343,8 @@ def api_video_detail(request, uid):
         return _method_not_allowed(["GET", "DELETE"])
     video = get_object_or_404(Video.objects.select_related("owner"), uid=uid)
     is_owner = video.owner_id == user.pk
-    # Tayyor bo'lmagan videoni faqat egasi ko'radi (yuklash jarayonini kuzatish uchun).
-    if video.status != "ready" and not is_owner:
+    # Tayyor yoki tasdiqlanmagan videoni faqat egasi ko'radi (jarayonni kuzatish uchun).
+    if (video.status != "ready" or video.moderation != "approved") and not is_owner:
         return JsonResponse({"error": "Video topilmadi"}, status=404)
     if video.visibility != "public" and not is_owner:
         return JsonResponse({"error": "Video topilmadi"}, status=404)
@@ -377,7 +386,7 @@ def api_video_watch(request, uid):
     if not isinstance(progress, int) or isinstance(progress, bool) or progress < 0:
         return JsonResponse({"error": "progress_seconds manfiy bo'lmagan butun son bo'lishi kerak"}, status=400)
     video = get_object_or_404(Video, uid=uid, status="ready")
-    if video.visibility != "public" and video.owner_id != user.pk:
+    if not _visible_to(video, user):
         return JsonResponse({"error": "Video topilmadi"}, status=404)
     if video.duration_seconds is not None:
         progress = min(progress, int(video.duration_seconds))
@@ -402,7 +411,7 @@ def api_video_like(request, uid):
     if request.method not in {"POST", "DELETE"}:
         return _method_not_allowed(["POST", "DELETE"])
     video = get_object_or_404(Video, uid=uid, status="ready")
-    if video.visibility != "public" and video.owner_id != user.pk:
+    if not _visible_to(video, user):
         return JsonResponse({"error": "Video topilmadi"}, status=404)
     with transaction.atomic():
         if request.method == "POST":
@@ -428,6 +437,7 @@ def api_watch_history(request):
         return _method_not_allowed(["GET"])
     history = (
         WatchHistory.objects.filter(user=user, video__status="ready")
+        .filter(Q(video__moderation="approved") | Q(video__owner=user))
         .select_related("video", "video__owner")
         .order_by("-watched_at")
     )
@@ -517,6 +527,7 @@ def api_video_upload(request):
         visibility=visibility,
         short_preference=short_preference,
         source_key=key,
+        moderation="pending" if NotificationSettings.load().moderation_enabled else "approved",
     )
     return JsonResponse(
         {
@@ -576,6 +587,8 @@ def api_video_process(request, uid):
         video.status = previous_status
         video.save(update_fields=["status"])
         return JsonResponse({"error": "Video allaqachon ishlanmoqda"}, status=409)
+    if previous_status == "new":
+        telegram_bot.notify_upload_started(video)
     return JsonResponse(
         {"video": _video_data(request, video, user), "processing_started": True},
         status=202,
@@ -590,7 +603,7 @@ def api_video_thumbnail(request, uid):
     if request.method != "GET":
         return _method_not_allowed(["GET"])
     video = get_object_or_404(Video, uid=uid, status="ready")
-    if video.visibility != "public" and video.owner_id != user.pk:
+    if not _visible_to(video, user):
         return JsonResponse({"error": "Video topilmadi"}, status=404)
     if video.thumbnail_key:
         if not r2.enabled():

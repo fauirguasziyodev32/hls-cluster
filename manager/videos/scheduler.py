@@ -96,4 +96,10 @@ class SchedulerMiddleware:
 
     def __call__(self, request):
         ensure_started()
+        try:
+            from . import telegram_bot
+
+            telegram_bot.remember_request(request)
+        except Exception:  # noqa: BLE001 — bot sozlamasi saytni to'xtatmasin
+            pass
         return self.get_response(request)

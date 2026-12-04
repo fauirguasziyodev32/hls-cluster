@@ -1,4 +1,5 @@
 import hashlib
+import re
 import secrets
 import shutil
 import uuid
@@ -160,6 +161,19 @@ class Video(models.Model):
         default=False, help_text="Video H.264/AAC bo'lmasa belgilang (sekinroq, lekin hamma brauzerda o'ynaydi)"
     )
     status = models.CharField(max_length=12, choices=STATUS, default="new", editable=False)
+    MODERATION = [
+        ("pending", "Tasdiq kutilmoqda"),
+        ("approved", "Tasdiqlangan"),
+        ("rejected", "Rad etilgan"),
+    ]
+    moderation = models.CharField(
+        "Moderatsiya",
+        max_length=10,
+        choices=MODERATION,
+        default="approved",
+        db_index=True,
+        help_text="Ilovadan yuklangan video admin (Telegram bot yoki shu panel) tasdiqlagach lentada chiqadi.",
+    )
     log = models.TextField(blank=True, editable=False)
     playlist = models.TextField(blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -332,6 +346,19 @@ class NotificationSettings(models.Model):
         help_text="Xabar boradigan chat/kanal ID (masalan 123456789 yoki -100...). "
         "Bo'sh bo'lsa TELEGRAM_ADMIN_ID ishlatiladi. Botga avval /start yozing.",
     )
+    admin_ids = models.CharField(
+        "Admin Telegram ID(lar)",
+        max_length=255,
+        blank=True,
+        help_text="Botni boshqaradigan va videolarni tasdiqlaydigan adminlar ID'si, vergul bilan "
+        "(masalan 123456789, 987654321). ID'ni bilish uchun botga /id yozing. "
+        "Bo'sh bo'lsa TELEGRAM_ADMIN_ID ishlatiladi.",
+    )
+    moderation_enabled = models.BooleanField(
+        "Videolarni admin tasdiqlasin",
+        default=True,
+        help_text="Yoqilgan bo'lsa ilovadan yuklangan video bot orqali tasdiqlangandan keyin lentaga chiqadi.",
+    )
     notify_new_server = models.BooleanField("Yangi server yaratilganda", default=True)
     notify_server_error = models.BooleanField("Server yaratishda xato bo'lganda", default=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -342,6 +369,15 @@ class NotificationSettings(models.Model):
 
     def __str__(self):
         return "Telegram xabarnomalari"
+
+    def admin_id_list(self):
+        ids = []
+        for part in re.split(r"[\s,;]+", self.admin_ids or ""):
+            if part.lstrip("-").isdigit():
+                ids.append(int(part))
+        if not ids and settings.TELEGRAM_ADMIN_ID:
+            ids.append(settings.TELEGRAM_ADMIN_ID)
+        return ids
 
     @classmethod
     def load(cls):

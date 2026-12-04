@@ -495,7 +495,21 @@ def process_video(video_id):
     except Exception:
         video.status, video.log = "error", traceback.format_exc()
     video.save(update_fields=["status", "log"])
+    _notify_admins(video)
     return video
+
+
+def _notify_admins(video):
+    """Ilovadan yuklangan video tayyor bo'lsa — tasdiqlash uchun botga, xato bo'lsa — ogohlantirish."""
+    try:
+        from . import telegram_bot
+
+        if video.status == "ready" and video.moderation == "pending":
+            telegram_bot.send_moderation_request(video)
+        elif video.status == "error":
+            telegram_bot.notify_processing_failed(video)
+    except Exception as exc:  # noqa: BLE001 — xabar yuborilmasa ham video tayyor
+        print(f"Telegram xabar yuborilmadi: {exc}")
 
 
 # Shu jarayon ichida hozir ishlanayotgan videolar. Server qayta ishga tushsa bo'shab qoladi,

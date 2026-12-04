@@ -335,7 +335,7 @@ class TelegramBotTests(TestCase):
         TELEGRAM_ADMIN_ID=12345,
         TELEGRAM_WEBHOOK_SECRET="webhook-secret",
     )
-    @patch("videos.views.telegram_bot.handle_message")
+    @patch("videos.views.telegram_bot.handle_update")
     def test_webhook_requires_secret_and_forwards_update(self, mock_handle):
         body = {"message": {"from": {"id": 12345}, "chat": {"id": 12345, "type": "private"}, "text": "/start"}}
         denied = self.client.post("/telegram/webhook/", data=body, content_type="application/json")
@@ -360,11 +360,17 @@ class TelegramBotTests(TestCase):
         authorized = {"from": {"id": 12345}, "chat": {"id": 12345, "type": "private"}, "text": "/start"}
         handle_message(request, authorized)
         mock_send.assert_called_once()
-        self.assertIn("Salom", mock_send.call_args.args[1])
+        self.assertIn("admin boti", mock_send.call_args.args[1])
 
         mock_send.reset_mock()
         unauthorized = {"from": {"id": 999}, "chat": {"id": 999, "type": "private"}, "text": "/start"}
         handle_message(request, unauthorized)
+        # Begonaga faqat "admin emassiz" va uning ID'si aytiladi.
+        mock_send.assert_called_once()
+        self.assertIn("faqat admin", mock_send.call_args.args[1])
+
+        mock_send.reset_mock()
+        handle_message(request, {**unauthorized, "text": "/status"})
         mock_send.assert_not_called()
 
     @override_settings(TELEGRAM_ADMIN_ID=12345, PROCESSING_ENABLED=True)
@@ -395,9 +401,10 @@ class TelegramBotTests(TestCase):
         video = Video.objects.create(title="Test upload")
         video.status = "ready"
         video.save(update_fields=["status"])
-        text = videos_text(MagicMock())
+        text, markup = videos_text(MagicMock())
         self.assertIn("Test upload", text)
-        self.assertIn(f"https://manager.example/watch/{video.uid}/", text)
+        buttons = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        self.assertIn(f"vid:ask:{video.uid}", buttons)
 
     @override_settings(TELEGRAM_BOT_TOKEN="bot-token")
     @patch("videos.telegram_bot.requests.get")
@@ -1668,3 +1675,211 @@ class OwnerProcessingProgressTests(TestCase):
             self.client.get(f"/api/v2/videos/{video.uid}/", HTTP_AUTHORIZATION=f"Bearer {other}").status_code,
             404,
         )
+
+
+class ModerationTests(TestCase):
+    def _user(self):
+        response = self.client.post("/api/v2/session/").json()
+        return AppUser.objects.get(pk=response["user_id"]), {
+            "HTTP_AUTHORIZATION": f"Bearer {response['access_token']}"
+        }
+
+    def test_pending_video_hidden_from_feed_but_visible_to_owner(self):
+        owner, owner_headers = self._user()
+        _, other_headers = self._user()
+        video = Video.objects.create(title="Yangi", owner=owner, status="ready", moderation="pending")
+
+        feed = self.client.get("/api/v2/feed/", **other_headers).json()
+        self.assertNotIn(video.uid, [v["uid"] for v in feed["results"]])
+        self.assertEqual(self.client.get(f"/api/v2/videos/{video.uid}/", **other_headers).status_code, 404)
+        self.assertEqual(self.client.get(f"/watch/{video.uid}/").status_code, 404)
+
+        mine = self.client.get(f"/api/v2/videos/{video.uid}/", **owner_headers).json()["video"]
+        self.assertEqual(mine["moderation"], "pending")
+
+        video.moderation = "approved"
+        video.save(update_fields=["moderation"])
+        feed = self.client.get("/api/v2/feed/", **other_headers).json()
+        self.assertIn(video.uid, [v["uid"] for v in feed["results"]])
+
+    def test_signed_preview_opens_pending_watch_page(self):
+        from videos import telegram_bot
+
+        video = Video.objects.create(title="Preview", status="ready", moderation="pending")
+        with override_settings(MANAGER_PUBLIC_URL="https://m.example"):
+            url = telegram_bot.preview_url(video)
+        self.assertTrue(url.startswith(f"https://m.example/watch/{video.uid}/?preview="))
+        token = url.split("preview=")[1]
+        self.assertEqual(self.client.get(f"/watch/{video.uid}/?preview={token}").status_code, 200)
+        self.assertEqual(self.client.get(f"/watch/{video.uid}/?preview=bad").status_code, 404)
+        other = Video.objects.create(title="Boshqa", status="ready", moderation="pending")
+        self.assertEqual(self.client.get(f"/watch/{other.uid}/?preview={token}").status_code, 404)
+
+    @override_settings(TELEGRAM_BOT_TOKEN="bot-token")
+    @patch("videos.telegram_bot.send_moderation_request")
+    def test_ready_pending_video_is_sent_for_approval(self, mock_send):
+        video = Video.objects.create(title="Tayyor", moderation="pending", status="ready")
+        services._notify_admins(video)
+        mock_send.assert_called_once_with(video)
+        mock_send.reset_mock()
+        approved = Video.objects.create(title="Eski", status="ready")
+        services._notify_admins(approved)
+        mock_send.assert_not_called()
+
+    def test_upload_is_pending_when_moderation_enabled(self):
+        owner, headers = self._user()
+        with patch("videos.mobile_api.r2.enabled", return_value=True), patch(
+            "videos.mobile_api.r2.presign_put", return_value="https://r2/put"
+        ), override_settings(PROCESSING_ENABLED=True, REQUIRE_EMAIL_VERIFICATION=False):
+            resp = self.client.post(
+                "/api/v2/videos/upload/",
+                data={"filename": "a.mp4", "size_bytes": 10, "title": "A"},
+                content_type="application/json",
+                **headers,
+            )
+            self.assertEqual(resp.status_code, 201, resp.content)
+            self.assertEqual(resp.json()["video"]["moderation"], "pending")
+
+            config = NotificationSettings.load()
+            config.moderation_enabled = False
+            config.save()
+            resp = self.client.post(
+                "/api/v2/videos/upload/",
+                data={"filename": "b.mp4", "size_bytes": 10, "title": "B"},
+                content_type="application/json",
+                **headers,
+            )
+            self.assertEqual(resp.json()["video"]["moderation"], "approved")
+
+
+@override_settings(TELEGRAM_BOT_TOKEN="bot-token", TELEGRAM_ADMIN_ID=None)
+class AdminBotTests(TestCase):
+    ADMIN = 777
+
+    def setUp(self):
+        config = NotificationSettings.load()
+        config.admin_ids = f"{self.ADMIN}, 888"
+        config.save()
+
+    def _callback(self, data, message=None):
+        return {
+            "id": "cb1",
+            "from": {"id": self.ADMIN, "first_name": "Ali"},
+            "data": data,
+            "message": message or {"message_id": 5, "chat": {"id": self.ADMIN}, "text": "karta"},
+        }
+
+    def test_admin_ids_come_from_admin_panel(self):
+        from videos import telegram_bot
+
+        self.assertTrue(telegram_bot.is_admin(self.ADMIN))
+        self.assertTrue(telegram_bot.is_admin(888))
+        self.assertFalse(telegram_bot.is_admin(999))
+
+    @patch("videos.telegram_bot.send_message")
+    def test_id_command_answers_anyone(self, mock_send):
+        from videos import telegram_bot
+
+        telegram_bot.handle_message(MagicMock(), {"from": {"id": 999}, "chat": {"id": 999, "type": "private"}, "text": "/id"})
+        self.assertIn("999", mock_send.call_args.args[1])
+
+    @patch("videos.telegram_bot._api_request")
+    def test_approve_and_reject_callbacks(self, mock_api):
+        from videos import telegram_bot
+
+        video = Video.objects.create(title="V", status="ready", moderation="pending")
+        telegram_bot.handle_callback(self._callback(f"mod:ok:{video.uid}"))
+        video.refresh_from_db()
+        self.assertEqual(video.moderation, "approved")
+        methods = [c.args[0] for c in mock_api.call_args_list]
+        self.assertIn("answerCallbackQuery", methods)
+        self.assertIn("editMessageText", methods)
+
+        telegram_bot.handle_callback(self._callback(f"mod:no:{video.uid}"))
+        video.refresh_from_db()
+        self.assertEqual(video.moderation, "rejected")
+
+    @patch("videos.telegram_bot._api_request")
+    def test_cannot_approve_before_ready(self, mock_api):
+        from videos import telegram_bot
+
+        video = Video.objects.create(title="V", status="processing", moderation="pending")
+        telegram_bot.handle_callback(self._callback(f"mod:ok:{video.uid}"))
+        video.refresh_from_db()
+        self.assertEqual(video.moderation, "pending")
+
+    @patch("videos.telegram_bot._api_request")
+    def test_non_admin_callback_is_refused(self, mock_api):
+        from videos import telegram_bot
+
+        video = Video.objects.create(title="V", status="ready", moderation="pending")
+        cb = self._callback(f"mod:ok:{video.uid}")
+        cb["from"]["id"] = 999
+        telegram_bot.handle_callback(cb)
+        video.refresh_from_db()
+        self.assertEqual(video.moderation, "pending")
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    @patch("videos.services.remove_from_nodes")
+    def test_delete_callback_removes_video(self, mock_remove, mock_api, mock_send):
+        from videos import telegram_bot
+
+        video = Video.objects.create(title="O'chadi", status="ready")
+        telegram_bot._delete_and_report(self.ADMIN, video.uid)
+        mock_remove.assert_called_once()
+        self.assertFalse(Video.objects.filter(pk=video.pk).exists())
+        self.assertIn("O'chirildi", mock_send.call_args.args[1])
+
+    @patch("videos.telegram_bot._api_request")
+    def test_schedule_callbacks_change_settings(self, mock_api):
+        from videos import telegram_bot
+
+        telegram_bot.handle_callback(self._callback("sch:on"))
+        telegram_bot.handle_callback(self._callback("sch:int:6"))
+        config = AutoProvisionSettings.load()
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.interval_hours, 6)
+
+    @patch("videos.telegram_bot._api_request")
+    @patch("videos.telegram_bot.start_new_servers")
+    def test_new_server_callback_starts_provisioning(self, mock_start, mock_api):
+        from videos import telegram_bot
+
+        mock_start.return_value = MagicMock(pk=3)
+        telegram_bot.handle_callback(self._callback("srv:new:2"))
+        mock_start.assert_called_once_with(2, "Ali")
+
+    def test_status_and_servers_text(self):
+        from videos import telegram_bot
+
+        acc = Account.objects.create(username="node1", api_token="t", quota_mb=100)
+        video = Video.objects.create(title="V", status="ready")
+        Segment.objects.create(video=video, index=0, filename="a.ts", duration=1, size=30 * 1024 * 1024, account=acc, uploaded=True)
+        status = telegram_bot.status_text()
+        self.assertIn("1 faol / 1 jami", status)
+        self.assertIn("70 MB", status)
+        self.assertIn("node1 — 30/100 MB", telegram_bot.servers_text())
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    @patch("videos.cronjob_service.list_remote_jobs", return_value=[{"jobId": 1}])
+    def test_addcron_validates_and_saves_key(self, mock_list, mock_api, mock_send):
+        from videos import telegram_bot
+
+        msg = {
+            "message_id": 9,
+            "from": {"id": self.ADMIN},
+            "chat": {"id": self.ADMIN, "type": "private"},
+            "text": "/addcron abcdefghijklmnop Asosiy",
+        }
+        telegram_bot.handle_message(MagicMock(), msg)
+        acc = CronJobAccount.objects.get()
+        self.assertEqual(acc.api_key, "abcdefghijklmnop")
+        self.assertEqual(acc.name, "Asosiy")
+        mock_api.assert_any_call("deleteMessage", {"chat_id": self.ADMIN, "message_id": 9})
+
+        mock_list.side_effect = cronjob_service.CronJobError("401")
+        telegram_bot.handle_message(MagicMock(), {**msg, "text": "/addcron zzzzzzzzzzzzzz"})
+        self.assertEqual(CronJobAccount.objects.count(), 1)
+        self.assertIn("qabul qilmadi", mock_send.call_args.args[1])

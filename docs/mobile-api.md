@@ -158,6 +158,7 @@ The v2 mobile upload is a direct-to-R2 flow; do not send a 500 MB file through D
 3. After the R2 `PUT` succeeds, call the returned `process_url` with `POST` and the bearer header. A `202` means background processing started.
 
 4. Poll `GET /api/v2/videos/<uid>/` every few seconds until `status` becomes `ready` or `error`. While the video is not ready, only its owner can read it, and the response adds `"processing": {"done": 493, "total": 761}` — uploaded HLS segments out of the total (both `0` until segmenting starts). When ready, use `playlist_url` for playback. The original source is normally removed from R2 after successful processing.
+5. Uploads from the app are moderated when the admin enables it: the video object carries `"moderation": "pending" | "approved" | "rejected"`. A `pending` video is sent to the admins' Telegram bot with a preview link once it is `ready`; until an admin approves it, only its owner can see it (it is excluded from the feed, Shorts, likes and history of other users). `rejected` videos stay hidden.
 
 If the R2 upload fails or the user cancels it, call `DELETE /api/v2/videos/<uid>/` (bearer required, owner only). It removes the unprocessed upload and its R2 object (`{"deleted": true}`); a video that is processing or ready returns `409`. Uploads that are never processed are also removed automatically about two hours after creation.
 
