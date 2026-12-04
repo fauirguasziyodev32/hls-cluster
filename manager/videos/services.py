@@ -53,7 +53,9 @@ def media_details(src):
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height,duration:format=duration",
+        # Telefon videolari ko'pincha 1920x1080 + "90° burish" belgisi bilan saqlanadi:
+        # belgini ham so'ramasak, tik video gorizontal bo'lib ko'rinadi.
+        "stream=width,height,duration:stream_side_data=rotation:stream_tags=rotate:format=duration",
         "-of",
         "json",
         src,
@@ -74,7 +76,22 @@ def media_details(src):
     rotation = _rotation(stream)
     if rotation in {90, 270}:
         width, height = height, width
-    return duration, height > width and duration <= 60
+    return duration, height > width
+
+
+# Avtomatik Shorts: tik va shu uzunlikkacha. Yuklovchi o'zi "Shorts" desa — kattaroq chegara.
+SHORTS_AUTO_MAX_SECONDS = 60
+SHORTS_MANUAL_MAX_SECONDS = 180
+
+
+def classify_short(video, duration, portrait):
+    """Yuklovchi tanlovi (short_preference) va video o'lchamiga qarab Shorts'mi?"""
+    preference = getattr(video, "short_preference", None)
+    if preference is False:
+        return False
+    if preference is True:
+        return duration <= SHORTS_MANUAL_MAX_SECONDS
+    return portrait and duration <= SHORTS_AUTO_MAX_SECONDS
 
 
 def _rotation(stream):
@@ -161,9 +178,9 @@ def split(video):
     out.mkdir(parents=True)
     seconds = settings.HLS_SEGMENT_SECONDS
 
-    duration, is_short = media_details(src)
+    duration, portrait = media_details(src)
     video.duration_seconds = duration
-    video.is_short = is_short
+    video.is_short = classify_short(video, duration, portrait)
     video.save(update_fields=["duration_seconds", "is_short"])
     codec, note = codec_args(src, seconds, force=video.transcode)
     video.log = note
@@ -282,7 +299,7 @@ def backfill_media(video, thumbnail=True):
             width, height = int(stream["width"]), int(stream["height"])
             if _rotation(stream) in {90, 270}:
                 width, height = height, width
-            video.is_short = height > width and duration <= 60
+            video.is_short = classify_short(video, duration, height > width)
             fields.append("is_short")
         video.save(update_fields=fields)
         changed += fields

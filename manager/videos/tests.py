@@ -1,5 +1,7 @@
 import json
+import shutil
 from datetime import timedelta
+from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -1050,6 +1052,26 @@ class MobileApiTests(TestCase):
             )
         self.assertEqual(response.status_code, 201)
 
+    @override_settings(REQUIRE_EMAIL_VERIFICATION=False)
+    def test_upload_stores_shorts_choice(self):
+        def upload(extra):
+            body = {"filename": "clip.mp4", "size_bytes": 100, **extra}
+            with patch("videos.mobile_api.r2.presign_put", return_value="https://r2.example/u"):
+                return self.client.post(
+                    "/api/v2/videos/upload/",
+                    data=json.dumps(body),
+                    content_type="application/json",
+                    **self.headers,
+                )
+
+        for value in (True, False, None):
+            response = upload({"is_short": value})
+            self.assertEqual(response.status_code, 201)
+            uid = response.json()["video"]["uid"]
+            self.assertEqual(Video.objects.get(uid=uid).short_preference, value)
+        self.assertIsNone(Video.objects.get(uid=upload({}).json()["video"]["uid"]).short_preference)
+        self.assertEqual(upload({"is_short": "yes"}).status_code, 400)
+
     def test_email_verification_is_throttled_and_limited(self):
         self.user.email = "creator@example.com"
         self.user.save(update_fields=["email"])
@@ -1195,6 +1217,56 @@ class MediaDetailsTests(TestCase):
     )
     def test_landscape_video_is_not_classified_as_short(self, run):
         self.assertEqual(services.media_details("clip.mp4"), (20.0, False))
+
+
+    def test_probe_requests_rotation_of_phone_videos(self):
+        with patch(
+            "videos.services.subprocess.run",
+            return_value=MagicMock(
+                returncode=0,
+                stdout='{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],'
+                '"format":{"duration":"30"}}',
+                stderr="",
+            ),
+        ) as run:
+            self.assertEqual(services.media_details("phone.mp4"), (30.0, True))
+        entries = run.call_args.args[0][run.call_args.args[0].index("-show_entries") + 1]
+        self.assertIn("stream_side_data=rotation", entries)
+
+    @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg kerak")
+    def test_real_rotated_phone_video_is_portrait(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plain, rotated = f"{tmp}/plain.mp4", f"{tmp}/rotated.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                 "-t", "1", "-pix_fmt", "yuv420p", plain],
+                check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", plain, "-c", "copy", rotated],
+                check=True,
+            )
+            with override_settings(FFPROBE_BIN="ffprobe"):
+                duration, portrait = services.media_details(rotated)
+        self.assertTrue(portrait)
+        self.assertLess(duration, 2)
+
+
+class ClassifyShortTests(TestCase):
+    def test_automatic_needs_portrait_and_sixty_seconds(self):
+        video = Video(short_preference=None)
+        self.assertTrue(services.classify_short(video, 60, True))
+        self.assertFalse(services.classify_short(video, 61, True))
+        self.assertFalse(services.classify_short(video, 30, False))
+
+    def test_uploader_choice_wins(self):
+        self.assertTrue(services.classify_short(Video(short_preference=True), 30, False))
+        self.assertTrue(services.classify_short(Video(short_preference=True), 180, False))
+        self.assertFalse(services.classify_short(Video(short_preference=True), 181, True))
+        self.assertFalse(services.classify_short(Video(short_preference=False), 20, True))
 
 
 class BackfillMediaTests(TestCase):

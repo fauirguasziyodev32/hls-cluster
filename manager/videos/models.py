@@ -139,6 +139,11 @@ class Video(models.Model):
     )
     duration_seconds = models.FloatField(null=True, blank=True)
     is_short = models.BooleanField(default=False)
+    short_preference = models.BooleanField(
+        null=True,
+        blank=True,
+        help_text="Yuklovchi tanlovi: Ha — Shorts, Yo'q — oddiy video, bo'sh — avtomatik (tik va ≤60 s).",
+    )
     view_count = models.PositiveBigIntegerField(default=0)
     like_count = models.PositiveBigIntegerField(default=0)
     source = models.FileField(upload_to="sources/", blank=True, help_text="Faylni shu yerdan yuklang ...")

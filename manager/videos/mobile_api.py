@@ -471,6 +471,10 @@ def api_video_upload(request):
     visibility = data.get("visibility", "public")
     if visibility not in {"public", "unlisted"}:
         return JsonResponse({"error": "visibility public yoki unlisted bo'lishi kerak"}, status=400)
+    # Ixtiyoriy: true — Shorts (≤3 daqiqa), false — oddiy video, yo'q/null — avtomatik.
+    short_preference = data.get("is_short")
+    if short_preference is not None and not isinstance(short_preference, bool):
+        return JsonResponse({"error": "is_short true, false yoki null bo'lishi kerak"}, status=400)
 
     key = r2.new_key(filename)
     video = Video.objects.create(
@@ -481,6 +485,7 @@ def api_video_upload(request):
         language=language.strip(),
         tags=tags,
         visibility=visibility,
+        short_preference=short_preference,
         source_key=key,
     )
     return JsonResponse(

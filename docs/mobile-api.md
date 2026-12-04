@@ -95,7 +95,7 @@ The response contains `count`, `page`, `page_size`, and `results`. Each video ob
 }
 ```
 
-Some values may be `null` before processing finishes. Shorts are assigned by the server after probing the uploaded media: portrait orientation and duration no longer than 60 seconds. The client must not set `is_short` itself.
+Some values may be `null` before processing finishes. Shorts are assigned by the server after probing the uploaded media. By default a video becomes a Short when it is portrait (rotation metadata of phone recordings is respected) and no longer than 60 seconds. The uploader may override this with the optional `is_short` upload field (see below).
 
 `GET /api/v2/videos/<uid>/` returns `{"video": <video object>}`. Public videos appear in feeds. `unlisted` videos are omitted from feeds and are accessible by their URL; they are not private storage.
 
@@ -135,11 +135,12 @@ The v2 mobile upload is a direct-to-R2 flow; do not send a 500 MB file through D
      "category": "Education",
      "language": "uz",
      "tags": ["lesson", "uzbek"],
-     "visibility": "public"
+     "visibility": "public",
+    "is_short": true
    }
    ```
 
-   `title` may be omitted and will default to the filename without extension. Other metadata is optional. Limits: title 200 characters, description 5,000, category 100, language 10, and at most 20 tags of 32 characters each. `visibility` is `public` (default) or `unlisted`.
+   `title` may be omitted and will default to the filename without extension. Other metadata is optional. Limits: title 200 characters, description 5,000, category 100, language 10, and at most 20 tags of 32 characters each. `visibility` is `public` (default) or `unlisted`. `is_short` is optional: `true` publishes the video as a Short when it is at most 180 seconds long (orientation is not checked), `false` always publishes it as a regular video, and omitting it or sending `null` lets the server decide automatically.
 
    Response (`201`) includes the created `video`, `upload.method`, `upload.url`, `upload.headers`, and `process_url`. Presigned URLs expire after 3,600 seconds.
 
