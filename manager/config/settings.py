@@ -149,6 +149,9 @@ EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1").strip().lower() in ("1", "t
 EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "0").strip().lower() in ("1", "true", "yes", "on")
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20"))
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@videos.ziyodev.uz").strip()
+# Render bepul tarifi SMTP portlarini bloklaydi; kalit berilsa email Brevo HTTP
+# API (443-port) orqali yuboriladi, aks holda yuqoridagi SMTP backend ishlatiladi.
+BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
 
 # --- Cron-job.org va Auto-Reload ---
 # Agar manager public serverda bo'lsa, URL ni yozing (masalan: https://manager.example.com).

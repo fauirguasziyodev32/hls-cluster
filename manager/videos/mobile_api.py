@@ -5,10 +5,11 @@ import smtplib
 from datetime import timedelta
 from pathlib import Path
 
+import requests
+
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.exceptions import ValidationError
-from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
@@ -19,7 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import r2, services
+from . import mailer, r2, services
 from .models import AppUser, Video, VideoLike, WatchHistory
 
 logger = logging.getLogger(__name__)
@@ -215,20 +216,18 @@ def api_email_verification_send(request):
         ]
     )
     try:
-        sent = send_mail(
+        sent = mailer.send_email(
             "HLS ilovasi email tasdiqlash kodi",
             f"Tasdiqlash kodingiz: {code}\nKod 10 daqiqa davomida amal qiladi.",
-            settings.DEFAULT_FROM_EMAIL,
-            [user.email],
-            fail_silently=False,
+            user.email,
         )
-    except (OSError, smtplib.SMTPException, ValueError) as exc:
+    except (OSError, smtplib.SMTPException, ValueError, requests.RequestException) as exc:
         logger.error(
-            "Email tasdiqlash kodini yuborib bo'lmadi (host=%s port=%s from=%s to=%s): %r",
-            settings.EMAIL_HOST, settings.EMAIL_PORT, settings.DEFAULT_FROM_EMAIL, user.email, exc,
+            "Email tasdiqlash kodini yuborib bo'lmadi (from=%s to=%s): %r",
+            settings.DEFAULT_FROM_EMAIL, user.email, exc,
         )
-        sent = 0
-    if sent != 1:
+        sent = False
+    if not sent:
         user.email_verification_code_hash = ""
         user.email_verification_expires_at = None
         user.save(update_fields=["email_verification_code_hash", "email_verification_expires_at"])
