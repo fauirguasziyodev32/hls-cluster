@@ -64,7 +64,7 @@ def _profile_data(user):
         "email": user.email,
         "email_verified": user.email_verified,
         "phone": user.phone,
-        "can_upload": user.email_verified,
+        "can_upload": (not settings.REQUIRE_EMAIL_VERIFICATION) or user.email_verified,
     }
 
 
@@ -429,7 +429,7 @@ def api_video_upload(request):
         return denied
     if request.method != "POST":
         return _method_not_allowed(["POST"])
-    if not user.email_verified:
+    if settings.REQUIRE_EMAIL_VERIFICATION and not user.email_verified:
         return JsonResponse({"error": "Video yuklash uchun emailni tasdiqlang"}, status=403)
     if not settings.PROCESSING_ENABLED:
         return JsonResponse({"error": "Video processing bu serverda o'chirilgan"}, status=503)
@@ -508,7 +508,7 @@ def api_video_process(request, uid):
     if request.method != "POST":
         return _method_not_allowed(["POST"])
     video = get_object_or_404(Video, uid=uid, owner=user)
-    if not user.email_verified:
+    if settings.REQUIRE_EMAIL_VERIFICATION and not user.email_verified:
         return JsonResponse({"error": "Video yuklash uchun emailni tasdiqlang"}, status=403)
     if not settings.PROCESSING_ENABLED:
         return JsonResponse({"error": "Video processing bu serverda o'chirilgan"}, status=503)

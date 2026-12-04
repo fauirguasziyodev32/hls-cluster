@@ -152,6 +152,9 @@ DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@videos.ziyode
 # Render bepul tarifi SMTP portlarini bloklaydi; kalit berilsa email Brevo HTTP
 # API (443-port) orqali yuboriladi, aks holda yuqoridagi SMTP backend ishlatiladi.
 BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+# Video yuklash uchun email tasdiqini talab qilish. Email yuborish to'liq
+# ishlagach "1" qilib qayta yoqish mumkin (hozircha o'chiq).
+REQUIRE_EMAIL_VERIFICATION = os.environ.get("REQUIRE_EMAIL_VERIFICATION", "0").strip().lower() in ("1", "true", "yes", "on")
 
 # --- Cron-job.org va Auto-Reload ---
 # Agar manager public serverda bo'lsa, URL ni yozing (masalan: https://manager.example.com).

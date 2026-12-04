@@ -980,6 +980,7 @@ class VideoApiTests(TestCase):
     **R2_TEST,
     PROCESSING_ENABLED=True,
     VIDEO_API_MAX_UPLOAD_MB=1,
+    REQUIRE_EMAIL_VERIFICATION=True,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="noreply@example.com",
 )
@@ -1035,6 +1036,19 @@ class MobileApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["profile"]["can_upload"])
+
+    @override_settings(REQUIRE_EMAIL_VERIFICATION=False)
+    def test_upload_allowed_without_verification_when_flag_off(self):
+        self.assertTrue(self.client.get("/api/v2/profile/", **self.headers).json()["profile"]["can_upload"])
+        request = {"filename": "lesson.mp4", "size_bytes": 100, "title": "Lesson"}
+        with patch("videos.mobile_api.r2.presign_put", return_value="https://r2.example/upload"):
+            response = self.client.post(
+                "/api/v2/videos/upload/",
+                data=json.dumps(request),
+                content_type="application/json",
+                **self.headers,
+            )
+        self.assertEqual(response.status_code, 201)
 
     def test_email_verification_is_throttled_and_limited(self):
         self.user.email = "creator@example.com"
