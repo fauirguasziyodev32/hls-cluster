@@ -245,14 +245,14 @@ def _create_account(quota_mb, password, region, deploy, reload_interval_days):
     return account
 
 
-def _provision_single(title, quota_mb, password, interval_days, setup_cron):
+def _provision_single(title, quota_mb, password, interval_days, setup_cron, reason=None):
     try:
         acc = provision_account(
             quota_mb=quota_mb,
             password=password,
             deploy=True,
             reload_interval_days=interval_days,
-            reason=f"Admin panel: {title}" if title else "Admin panel",
+            reason=reason or (f"Admin panel: {title}" if title else "Admin panel"),
         )
         if setup_cron and CronJobAccount.objects.filter(is_active=True).exists():
             try:
@@ -272,6 +272,7 @@ def provision_accounts_in_background(
     password=None,
     interval_days=7,
     setup_cron=True,
+    reason=None,
 ):
     """Bir yoki bir nechta akkauntni fonda parallel (max 3 ta oqim) yaratadi."""
     quota_mb = quota_mb or settings.PA_AUTO_QUOTA_MB
@@ -284,7 +285,9 @@ def provision_accounts_in_background(
             workers = min(max(count, 1), 3)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [
-                    pool.submit(_provision_single, title, quota_mb, password, interval_days, setup_cron)
+                    pool.submit(
+                        _provision_single, title, quota_mb, password, interval_days, setup_cron, reason
+                    )
                     for _ in range(count)
                 ]
                 for fut in as_completed(futures):

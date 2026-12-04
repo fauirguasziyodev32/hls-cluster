@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q, Sum
 from django.db.models.functions import Lower
@@ -341,6 +342,47 @@ class NotificationSettings(models.Model):
 
     def __str__(self):
         return "Telegram xabarnomalari"
+
+    @classmethod
+    def load(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+def _default_auto_quota():
+    return settings.PA_AUTO_QUOTA_MB
+
+
+class AutoProvisionSettings(models.Model):
+    """Jadval bo'yicha avtomatik yangi server (PythonAnywhere akkaunt) yaratish (bitta yozuv)."""
+
+    enabled = models.BooleanField("Yoqilgan", default=False)
+    interval_hours = models.PositiveIntegerField(
+        "Har necha soatda",
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(24 * 30)],
+        help_text="Masalan 1 — har soatda bitta yangi server yaratiladi.",
+    )
+    quota_mb = models.PositiveIntegerField(
+        "Hajm (MB)", default=_default_auto_quota, help_text="Yangi serverga ajratiladigan joy."
+    )
+    setup_cron = models.BooleanField(
+        "Avto-reload cronjob ulansin", default=True, help_text="Server uxlab qolmasligi uchun."
+    )
+    max_accounts = models.PositiveIntegerField(
+        "Ko'pi bilan nechta avto-server",
+        default=0,
+        help_text="Avtomatik yaratilgan serverlar soni shunga yetsa to'xtaydi. 0 — cheklanmagan.",
+    )
+    last_run_at = models.DateTimeField("Oxirgi ishga tushish", null=True, blank=True, editable=False)
+    last_result = models.CharField("Oxirgi natija", max_length=255, blank=True, editable=False)
+
+    class Meta:
+        verbose_name = "Avto server yaratish (jadval)"
+        verbose_name_plural = "Avto server yaratish (jadval)"
+
+    def __str__(self):
+        return f"Har {self.interval_hours} soatda" if self.enabled else "O'chirilgan"
 
     @classmethod
     def load(cls):

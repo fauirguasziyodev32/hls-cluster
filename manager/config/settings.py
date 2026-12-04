@@ -51,6 +51,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "videos.scheduler.SchedulerMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -122,6 +123,10 @@ NODE_REPO_URL = os.environ.get("NODE_REPO_URL", "https://github.com/Ziyodullodev
 NODE_PYTHON_VERSION = "python310"                      # PythonAnywhere web app versiyasi
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
+# Admin paneldagi "Avto server yaratish (jadval)" sozlamasini bajaruvchi fon oqimi.
+AUTO_PROVISION_SCHEDULER = (
+    os.environ.get("AUTO_PROVISION_SCHEDULER", "1") == "1" and "test" not in sys.argv
+)
 # Yangi yuklash so'ralganda eski, tugallanmagan yuklashlarni R2 va bazadan fonda tozalash.
 AUTO_CLEANUP_UPLOADS = os.environ.get("AUTO_CLEANUP_UPLOADS", "1") == "1" and "test" not in sys.argv
 # Feed/detail so'rovida davomiyligi yoki muqovasi yo'q eski videolarni fonda to'ldirish.

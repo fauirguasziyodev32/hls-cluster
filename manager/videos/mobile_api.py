@@ -332,11 +332,23 @@ def api_video_detail(request, uid):
         return _cancel_upload(user, uid)
     if request.method != "GET":
         return _method_not_allowed(["GET", "DELETE"])
-    video = get_object_or_404(Video.objects.select_related("owner"), uid=uid, status="ready")
-    if video.visibility != "public" and video.owner_id != user.pk:
+    video = get_object_or_404(Video.objects.select_related("owner"), uid=uid)
+    is_owner = video.owner_id == user.pk
+    # Tayyor bo'lmagan videoni faqat egasi ko'radi (yuklash jarayonini kuzatish uchun).
+    if video.status != "ready" and not is_owner:
         return JsonResponse({"error": "Video topilmadi"}, status=404)
-    services.backfill_in_background([video])
-    return JsonResponse({"video": _video_data(request, video, user)})
+    if video.visibility != "public" and not is_owner:
+        return JsonResponse({"error": "Video topilmadi"}, status=404)
+    data = _video_data(request, video, user)
+    if video.status == "ready":
+        services.backfill_in_background([video])
+    else:
+        segments = video.segments.all()
+        data["processing"] = {
+            "done": segments.filter(uploaded=True).count(),
+            "total": segments.count(),
+        }
+    return JsonResponse({"video": data})
 
 
 def _cancel_upload(user, uid):

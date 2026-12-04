@@ -10,7 +10,15 @@ from django.urls import path, reverse
 from django.utils.html import format_html
 
 from . import cronjob_service, notify, pa, pa_provisioner, r2, services
-from .models import Account, AutoReloadJob, CronJobAccount, NotificationSettings, ProvisionJob, Video
+from .models import (
+    Account,
+    AutoProvisionSettings,
+    AutoReloadJob,
+    CronJobAccount,
+    NotificationSettings,
+    ProvisionJob,
+    Video,
+)
 
 
 class VideoAdminForm(forms.ModelForm):
@@ -264,6 +272,45 @@ class NotificationSettingsAdmin(admin.ModelAdmin):
         else:
             self.message_user(request, "Test xabar yuborildi.", messages.SUCCESS)
         return redirect(reverse("admin:videos_notificationsettings_change", args=[obj.pk]))
+
+
+@admin.register(AutoProvisionSettings)
+class AutoProvisionSettingsAdmin(admin.ModelAdmin):
+    """Bitta sozlama: har N soatda avtomatik yangi server yaratish."""
+
+    fieldsets = [
+        (None, {"fields": ["enabled", "interval_hours", "quota_mb", "setup_cron", "max_accounts"]}),
+        ("Holat", {"fields": ["last_run_at", "next_run", "last_result", "auto_count"]}),
+    ]
+    readonly_fields = ["last_run_at", "next_run", "last_result", "auto_count"]
+
+    def has_add_permission(self, request):
+        return not AutoProvisionSettings.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        obj = AutoProvisionSettings.load()
+        return redirect(reverse("admin:videos_autoprovisionsettings_change", args=[obj.pk]))
+
+    @admin.display(description="Keyingi ishga tushish")
+    def next_run(self, obj):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        if not obj.enabled:
+            return "O'chirilgan"
+        if not obj.last_run_at:
+            return "1 daqiqa ichida"
+        return timezone.localtime(obj.last_run_at + timedelta(hours=obj.interval_hours)).strftime(
+            "%d.%m.%Y %H:%M"
+        )
+
+    @admin.display(description="Avto-yaratilgan serverlar")
+    def auto_count(self, obj):
+        return Account.objects.filter(auto_created=True).count()
 
 
 @admin.register(Video)

@@ -12,6 +12,7 @@ from videos import cronjob_service, pa, pa_provisioner, r2, services, temp_mail
 from videos.models import (
     Account,
     AppUser,
+    AutoProvisionSettings,
     AutoReloadJob,
     CronJobAccount,
     NotificationSettings,
@@ -1577,3 +1578,93 @@ class UploadCleanupTests(TestCase):
         self.assertFalse(Video.objects.filter(pk=mine.pk).exists())
         self.assertEqual(self.client.delete(f"/api/v2/videos/{other.uid}/", **headers).status_code, 404)
         self.assertEqual(self.client.delete(f"/api/v2/videos/{done.uid}/", **headers).status_code, 409)
+
+
+class AutoProvisionScheduleTests(TestCase):
+    def setUp(self):
+        from videos import scheduler
+
+        self.scheduler = scheduler
+        self.config = AutoProvisionSettings.load()
+        self.config.enabled = True
+        self.config.interval_hours = 2
+        self.config.quota_mb = 300
+        self.config.save()
+        p = patch.object(pa_provisioner, "provision_accounts_in_background")
+        self.provision = p.start()
+        self.provision.return_value = MagicMock(pk=7)
+        self.addCleanup(p.stop)
+
+    def test_disabled_does_nothing(self):
+        self.config.enabled = False
+        self.config.save()
+        self.assertIsNone(self.scheduler.tick())
+        self.provision.assert_not_called()
+
+    def test_runs_then_waits_for_interval(self):
+        now = timezone.now()
+        self.scheduler.tick(now)
+        self.provision.assert_called_once()
+        kwargs = self.provision.call_args.kwargs
+        self.assertEqual((kwargs["count"], kwargs["quota_mb"]), (1, 300))
+        self.assertIn("har 2 soatda", kwargs["reason"])
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.last_run_at, now)
+        self.assertIn("#7", self.config.last_result)
+
+        self.scheduler.tick(now + timedelta(hours=1, minutes=59))
+        self.assertEqual(self.provision.call_count, 1)
+        self.scheduler.tick(now + timedelta(hours=2))
+        self.assertEqual(self.provision.call_count, 2)
+
+    def test_second_process_cannot_claim_same_slot(self):
+        now = timezone.now()
+        stale = AutoProvisionSettings.load()  # boshqa jarayon ko'rgan eski holat
+        self.scheduler.tick(now)
+        with patch.object(AutoProvisionSettings, "load", return_value=stale):
+            self.scheduler.tick(now)
+        self.assertEqual(self.provision.call_count, 1)
+
+    def test_stops_at_account_limit(self):
+        self.config.max_accounts = 1
+        self.config.save()
+        Account.objects.create(username="auto1", api_token="t", auto_created=True)
+        self.scheduler.tick()
+        self.provision.assert_not_called()
+        self.config.refresh_from_db()
+        self.assertIn("Limitga yetildi", self.config.last_result)
+
+    def test_admin_page(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_superuser("admin", "a@example.com", "pw")
+        self.client.login(username="admin", password="pw")
+        response = self.client.get("/admin/videos/autoprovisionsettings/")
+        self.assertRedirects(response, f"/admin/videos/autoprovisionsettings/{self.config.pk}/change/")
+        page = self.client.get(f"/admin/videos/autoprovisionsettings/{self.config.pk}/change/")
+        self.assertContains(page, "Har necha soatda")
+        self.assertContains(page, "1 daqiqa ichida")
+
+
+class OwnerProcessingProgressTests(TestCase):
+    def test_owner_sees_progress_others_get_404(self):
+        response = self.client.post("/api/v2/session/")
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {response.json()['access_token']}"}
+        owner = AppUser.objects.get(pk=response.json()["user_id"])
+        account = Account.objects.create(username="pnode", api_token="t")
+        video = Video.objects.create(title="hovli", owner=owner, status="processing")
+        for i in range(4):
+            Segment.objects.create(
+                video=video, index=i, filename=f"seg_{i:05d}.ts", duration=10,
+                size=1, account=account, uploaded=i < 3,
+            )
+
+        data = self.client.get(f"/api/v2/videos/{video.uid}/", **headers).json()["video"]
+        self.assertEqual(data["status"], "processing")
+        self.assertEqual(data["processing"], {"done": 3, "total": 4})
+
+        other = self.client.post("/api/v2/session/").json()["access_token"]
+        self.assertEqual(
+            self.client.get(f"/api/v2/videos/{video.uid}/", HTTP_AUTHORIZATION=f"Bearer {other}").status_code,
+            404,
+        )
