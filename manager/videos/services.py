@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
 
 from . import cronjob_service, pa, pa_provisioner, r2
@@ -40,6 +41,39 @@ def probe(src):
     if not video:
         raise ProcessError("Faylda video oqim topilmadi")
     return video, audio
+
+
+def media_details(src):
+    """Video davomiyligi va Shorts tasnifi uchun o'lchamlarini tekshiradi."""
+    command = [
+        settings.FFPROBE_BIN,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,duration:format=duration",
+        "-of",
+        "json",
+        src,
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ProcessError(f"ffprobe video ma'lumotlarini o'qiy olmadi:\n{result.stderr[-1000:]}")
+    try:
+        data = json.loads(result.stdout or "{}")
+        stream = data["streams"][0]
+        duration_value = data.get("format", {}).get("duration") or stream.get("duration")
+        duration = float(duration_value)
+        width, height = int(stream["width"]), int(stream["height"])
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise ProcessError("Video davomiyligi yoki o'lchamlarini aniqlab bo'lmadi") from exc
+    if duration <= 0 or width <= 0 or height <= 0:
+        raise ProcessError("Video davomiyligi yoki o'lchamlari yaroqsiz")
+    rotation = _rotation(stream)
+    if rotation in {90, 270}:
+        width, height = height, width
+    return duration, height > width and duration <= 60
 
 
 def _rotation(stream):
@@ -126,6 +160,10 @@ def split(video):
     out.mkdir(parents=True)
     seconds = settings.HLS_SEGMENT_SECONDS
 
+    duration, is_short = media_details(src)
+    video.duration_seconds = duration
+    video.is_short = is_short
+    video.save(update_fields=["duration_seconds", "is_short"])
     codec, note = codec_args(src, seconds, force=video.transcode)
     video.log = note
 
@@ -158,6 +196,52 @@ def split(video):
     with transaction.atomic():
         video.segments.all().delete()
         Segment.objects.bulk_create(segments)
+
+
+def generate_thumbnail(video):
+    """Manbadan preview kadr olib, R2 yoki lokal media storage'ga saqlaydi."""
+    out = workdir(video)
+    out.mkdir(parents=True, exist_ok=True)
+    thumbnail_path = out / "thumbnail.jpg"
+    result = subprocess.run(
+        [
+            settings.FFMPEG_BIN,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            resolve_source(video),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-q:v",
+            "3",
+            str(thumbnail_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not thumbnail_path.is_file():
+        raise ProcessError(f"Thumbnail yaratilmadi:\n{result.stderr[-1000:]}")
+
+    content = thumbnail_path.read_bytes()
+    if not content:
+        raise ProcessError("Thumbnail fayli bo'sh chiqdi")
+    if r2.enabled():
+        key = f"thumbnails/{video.uid}.jpg"
+        r2.put_bytes(key, content, "image/jpeg")
+        if video.thumbnail:
+            video.thumbnail.delete(save=False)
+        video.thumbnail = ""
+        video.thumbnail_key = key
+        video.save(update_fields=["thumbnail", "thumbnail_key"])
+    else:
+        if video.thumbnail_key:
+            r2.delete(video.thumbnail_key)
+            video.thumbnail_key = ""
+        video.thumbnail.save(f"{video.uid}.jpg", ContentFile(content), save=False)
+        video.save(update_fields=["thumbnail", "thumbnail_key"])
 
 
 def _auto_provision_account(video):
@@ -322,6 +406,8 @@ def process_video(video_id):
         if not resumable:
             remove_from_nodes(video)
             split(video)
+        if not video.thumbnail and not video.thumbnail_key:
+            generate_thumbnail(video)
         allocate(video)
         upload(video)
         shutil.rmtree(workdir(video), ignore_errors=True)

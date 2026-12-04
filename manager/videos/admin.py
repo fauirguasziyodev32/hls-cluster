@@ -3,6 +3,7 @@ import json
 from django.conf import settings
 from django.contrib import admin, messages
 from django.db import transaction
+from django import forms
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
@@ -10,6 +11,19 @@ from django.utils.html import format_html
 
 from . import cronjob_service, pa, pa_provisioner, r2, services
 from .models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, Video
+
+
+class VideoAdminForm(forms.ModelForm):
+    class Meta:
+        model = Video
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["visibility"].required = False
+
+    def clean_visibility(self):
+        return self.cleaned_data.get("visibility") or "public"
 
 
 @admin.register(Account)
@@ -197,8 +211,14 @@ class ProvisionJobAdmin(admin.ModelAdmin):
 @admin.register(Video)
 class VideoAdmin(admin.ModelAdmin):
     list_display = ["title", "status", "progress", "watch", "short_log", "created_at"]
-    readonly_fields = ["uid", "status", "log"]
+    readonly_fields = ["uid", "status", "log", "view_count", "like_count"]
     actions = ["process", "remove"]
+    form = VideoAdminForm
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        form.base_fields["visibility"].initial = "public"
+        return form
 
     def get_urls(self):
         custom = [

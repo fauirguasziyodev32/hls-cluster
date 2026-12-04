@@ -128,6 +128,22 @@ PA_DEFAULT_PASSWORD = os.environ.get("PA_DEFAULT_PASSWORD", "@Foydali2001v")
 PA_AUTO_CREATE_ACCOUNTS = os.environ.get("PA_AUTO_CREATE_ACCOUNTS", "1") == "1"
 PA_AUTO_QUOTA_MB = int(os.environ.get("PA_AUTO_QUOTA_MB", "200"))
 PA_MAX_AUTO_ACCOUNTS_PER_VIDEO = int(os.environ.get("PA_MAX_AUTO_ACCOUNTS_PER_VIDEO", "20"))
+VIDEO_API_KEY = os.environ.get("VIDEO_API_KEY", "").strip()
+VIDEO_API_MAX_UPLOAD_MB = int(os.environ.get("VIDEO_API_MAX_UPLOAD_MB", "500"))
+
+# --- Mobile app email verification ---
+EMAIL_BACKEND = os.environ.get(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.console.EmailBackend"
+    if DEBUG
+    else "django.core.mail.backends.smtp.EmailBackend",
+)
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1") == "1"
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@videos.ziyodev.uz")
 
 # --- Cron-job.org va Auto-Reload ---
 # Agar manager public serverda bo'lsa, URL ni yozing (masalan: https://manager.example.com).

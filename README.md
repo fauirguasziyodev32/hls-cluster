@@ -32,6 +32,30 @@ Keyin <http://127.0.0.1:8000/admin/> ga kiring.
 
 Video uchun avval HLS segmentlari hajmi hisoblanadi. Yoqilgan akkauntlarning bo'sh quota'si ishlatiladi; yetmagan 200 MB profillar UUID username bilan birma-bir yaratiladi. Barcha kerakli akkauntlar tayyor bo'lgandan keyingina segmentlar yuklanadi. Jarayon bosqichi video yozuvidagi izohda ko'rinadi.
 
+## Video API
+
+Video API `X-API-Key` header bilan himoyalangan. Render'da `VIDEO_API_KEY` avtomatik yaratiladi; API klientiga shu qiymatni xavfsiz ulashing. Lokal ishga tushirish uchun `manager/.env` ga o'zingiz yaratgan kuchli `VIDEO_API_KEY` ni kiriting. `VIDEO_API_MAX_UPLOAD_MB` multipart upload chegarasini belgilaydi (standart 500 MB). Barcha javoblar JSON, thumbnail endpointi esa rasm yoki R2 presigned URL'iga redirect qaytaradi.
+
+| Amal | Method va endpoint |
+|---|---|
+| Video ro'yxati (`?page=1&page_size=20&status=ready`) | `GET /api/v1/videos/` |
+| Video va status tafsilotlari | `GET /api/v1/videos/<uid>/` |
+| Multipart video yuklash (`file`, ixtiyoriy `title`, `transcode`) va processing boshlash | `POST /api/v1/videos/` |
+| R2'ga to'g'ridan-to'g'ri yuklash uchun presigned URL olish | `POST /api/v1/videos/presign/` |
+| Presigned upload tugagach processing boshlash yoki xatoli videoni qayta urinish | `POST /api/v1/videos/<uid>/process/` |
+| Thumbnail olish | `GET /api/v1/videos/<uid>/thumbnail/` |
+| Videoni va nodelardagi segmentlarini o'chirish | `DELETE /api/v1/videos/<uid>/` |
+
+Presigned upload javobidagi URL'ga `PUT` qilib faylni yuboring, so'ng `process_url` ga `POST` qiling. R2 o'chirilgan bo'lsa, presigned upload ishlamaydi; multipart upload lokal storage'ga tushadi. Katta fayllarda R2 usulidan foydalaning.
+
+## Mobil ilova uchun backend API v2
+
+Mobil client API base URL: `https://videos.ziyodev.uz`. Ilova ichiga v1 dagi umumiy `X-API-Key`ni joylamang. Birinchi ishga tushganda `POST /api/v2/session/` so'rovi yangi anonim profil ochadi; javobdagi `user_id` va `access_token`ni xavfsiz saqlang. Keyingi v2 so'rovlarida `Authorization: Bearer <access_token>` headerini yuboring. `user_id` identifikator, token esa profil egasini tasdiqlaydigan maxfiy credential.
+
+API contract, JSON namunalari, upload bosqichlari, xatolar va mobil AI uchun integratsiya ko'rsatmasi: [docs/mobile-api.md](docs/mobile-api.md).
+
+Production'da email OTP ishlashi uchun `EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` va `DEFAULT_FROM_EMAIL` sozlang. R2 va processing serverida ffmpeg/ffprobe ishlashi kerak. Yangi domen Render sozlamalarida `DJANGO_ALLOWED_HOSTS` va `MANAGER_PUBLIC_URL` sifatida kiritilgan.
+
 ## Telegram bot
 
 BotFather'dan olingan tokenni `manager/.env` fayliga, admin Telegram user ID'sini va tasodifiy webhook secret'ni kiriting:
@@ -111,6 +135,23 @@ Eslatmalar:
 - `PROCESSING_ENABLED=0` qilsangiz, bu serverda video bo'lish/yuklash o'chadi va faqat ko'rish qoladi.
 - `DJANGO_DEBUG=0` bo'lganda `DJANGO_SECRET_KEY` majburiy; `render.yaml` uni o'zi yaratadi.
 
+## O'z domeningiz (`videos.ziyodev.uz`)
+
+Render bergan `*.onrender.com` o'rniga o'z domeningizda ochish uchun kod o'zgartirish shart emas — hammasi env orqali:
+
+1. **Render → servis → Settings → Custom Domains → Add Custom Domain**: `videos.ziyodev.uz` ni qo'shing. Render sizga qiymat beradi (odatda `CNAME` → `<servis>.onrender.com`).
+2. **DNS (ziyodev.uz boshqariladigan joyda, masalan Cloudflare):** `videos` uchun `CNAME` yozuvi qo'shing, qiymati Render ko'rsatgan manzil. Cloudflare'da bu yozuvni **DNS only (kulrang bulut)** qilib qo'ying, Render'ning TLS sertifikati o'zi chiqishi uchun. Bir necha daqiqadan keyin Render "Verified / Certificate issued" ko'rsatadi.
+3. `render.yaml` ichida `DJANGO_ALLOWED_HOSTS=videos.ziyodev.uz` va `MANAGER_PUBLIC_URL=https://videos.ziyodev.uz` oldindan sozlangan. Agar servisni Blueprint orqali boshqarmasangiz, **Render → Environment** ga qo'lda qo'shing:
+
+   ```
+   DJANGO_ALLOWED_HOSTS=videos.ziyodev.uz
+   MANAGER_PUBLIC_URL=https://videos.ziyodev.uz
+   ```
+
+   `RENDER_EXTERNAL_HOSTNAME` ni Render o'zi beradi, shuning uchun eski `*.onrender.com` manzil ham ishlayveradi. `CSRF_TRUSTED_ORIGINS` (admin'ga kirish/forma uchun) `DJANGO_ALLOWED_HOSTS` dan o'zi yasaladi — qo'shimcha sozlash shart emas.
+4. **R2 CORS:** quyidagi `AllowedOrigins` ro'yxatiga `https://videos.ziyodev.uz` ni qo'shing, aks holda yangi domendan R2'ga brauzer orqali yuklash CORS xatosi beradi.
+5. Saqlagach Render qayta deploy bo'ladi. `https://videos.ziyodev.uz/healthz` → `ok`, `https://videos.ziyodev.uz/admin/` ochilishi kerak.
+
 ## Cloudflare R2: asl videoni xavfsiz saqlash (ixtiyoriy)
 
 R2 ulansa, admin'dagi video sahifasida "R2'ga to'g'ridan-to'g'ri yuklash" oynasi paydo bo'ladi. Fayl brauzerdan to'g'ridan-to'g'ri R2'ga ketadi (server orqali o'tmaydi), qayta ishlash tugaguncha o'sha yerda turadi va server restart bo'lsa ham yo'qolmaydi. `ffmpeg` uni R2'dan oqim qilib o'qiydi; muvaffaqiyatli tugagach fayl R2'dan o'chiriladi.
@@ -122,7 +163,7 @@ R2 ulansa, admin'dagi video sahifasida "R2'ga to'g'ridan-to'g'ri yuklash" oynasi
    ```json
    [
      {
-       "AllowedOrigins": ["https://<sizning-servis>.onrender.com", "http://127.0.0.1:8000"],
+       "AllowedOrigins": ["https://videos.ziyodev.uz", "https://<sizning-servis>.onrender.com", "http://127.0.0.1:8000"],
        "AllowedMethods": ["PUT"],
        "AllowedHeaders": ["*"],
        "MaxAgeSeconds": 3600

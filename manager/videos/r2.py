@@ -75,6 +75,18 @@ def presign_get(key, expires=12 * 3600):
     return _presign("GET", key, expires)
 
 
+def put_bytes(key, content, content_type):
+    """Serverdan R2'ga kichik artefakt (masalan, thumbnail) yuklaydi."""
+    resp = requests.put(
+        _presign("PUT", key, 300),
+        data=content,
+        headers={"Content-Type": content_type},
+        timeout=60,
+    )
+    if resp.status_code not in (200, 201, 204):
+        raise R2Error(f"R2'ga yuklab bo'lmadi: {resp.status_code}")
+
+
 def exists(key):
     resp = requests.head(_presign("HEAD", key, 300), timeout=30)
     if resp.status_code == 200:
@@ -82,6 +94,22 @@ def exists(key):
     if resp.status_code == 404:
         return False
     raise R2Error(f"R2 javobi {resp.status_code}: kalitlar yoki bucket nomini tekshiring")
+
+
+def object_size(key):
+    """Qaytaradi: R2 obyekt baytlari, yoki obyekt yo'q bo'lsa None."""
+    try:
+        resp = requests.head(_presign("HEAD", key, 300), timeout=30)
+    except requests.RequestException as exc:
+        raise R2Error(f"R2'dagi fayl hajmini tekshirib bo'lmadi: {exc}") from exc
+    if resp.status_code == 404:
+        return None
+    if resp.status_code != 200:
+        raise R2Error(f"R2 javobi {resp.status_code}: fayl hajmini tekshirib bo'lmadi")
+    try:
+        return int(resp.headers["Content-Length"])
+    except (KeyError, ValueError) as exc:
+        raise R2Error("R2 fayl hajmini qaytarmadi") from exc
 
 
 def delete(key):

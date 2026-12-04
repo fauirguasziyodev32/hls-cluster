@@ -14,8 +14,12 @@ services:
         value: 3.12.7
       - key: DJANGO_DEBUG
         value: "0"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: videos.ziyodev.uz
       - key: DJANGO_SECRET_KEY
         generateValue: true
+      - key: MANAGER_PUBLIC_URL
+        value: https://videos.ziyodev.uz
       - key: AUTORELOAD_SECRET
         generateValue: true
       - key: DATABASE_URL
@@ -26,6 +30,18 @@ services:
         value: "1"
       - key: PA_AUTO_QUOTA_MB
         value: "200"
+      - key: VIDEO_API_KEY
+        generateValue: true
+      - key: VIDEO_API_MAX_UPLOAD_MB
+        value: "500"
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
       - key: R2_ENDPOINT_URL
         sync: false
       - key: R2_BUCKET

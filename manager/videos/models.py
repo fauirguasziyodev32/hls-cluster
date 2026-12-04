@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 import shutil
 import uuid
@@ -5,7 +6,8 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import models
-from django.db.models import Sum
+from django.db.models import Q, Sum
+from django.db.models.functions import Lower
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 
@@ -16,6 +18,40 @@ def new_uid():
 
 def new_secret():
     return secrets.token_hex(24)
+
+
+class AppUser(models.Model):
+    """Public mobile-app identity; the bearer token is never stored in plaintext."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    auth_token_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    first_name = models.CharField(max_length=150, blank=True)
+    last_name = models.CharField(max_length=150, blank=True)
+    email = models.EmailField(blank=True, default="")
+    email_verified = models.BooleanField(default=False)
+    phone = models.CharField(max_length=32, blank=True)
+    email_verification_code_hash = models.CharField(max_length=128, blank=True)
+    email_verification_expires_at = models.DateTimeField(null=True, blank=True)
+    email_verification_sent_at = models.DateTimeField(null=True, blank=True)
+    email_verification_attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=Q(email_verified=True) & ~Q(email=""),
+                name="unique_verified_app_user_email_ci",
+            )
+        ]
+
+    @staticmethod
+    def hash_token(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def __str__(self):
+        return f"{self.first_name} {self.last_name}".strip() or f"Guest {str(self.pk)[:8]}"
 
 
 class Account(models.Model):
@@ -89,6 +125,22 @@ class Video(models.Model):
 
     uid = models.CharField(max_length=12, unique=True, default=new_uid, editable=False)
     title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    category = models.CharField(max_length=100, blank=True)
+    language = models.CharField(max_length=10, blank=True)
+    tags = models.JSONField(default=list, blank=True)
+    visibility = models.CharField(
+        max_length=12,
+        choices=[("public", "Ochiq"), ("unlisted", "Yashirin havola bilan")],
+        default="public",
+    )
+    owner = models.ForeignKey(
+        AppUser, null=True, blank=True, on_delete=models.SET_NULL, related_name="videos"
+    )
+    duration_seconds = models.FloatField(null=True, blank=True)
+    is_short = models.BooleanField(default=False)
+    view_count = models.PositiveBigIntegerField(default=0)
+    like_count = models.PositiveBigIntegerField(default=0)
     source = models.FileField(upload_to="sources/", blank=True, help_text="Faylni shu yerdan yuklang ...")
     source_path = models.CharField(
         max_length=500, blank=True, help_text="... yoki shu kompyuterdagi to'liq yo'lini yozing (katta fayllar uchun qulay)"
@@ -96,6 +148,8 @@ class Video(models.Model):
     source_key = models.CharField(
         max_length=300, blank=True, help_text="R2'dagi fayl kaliti. Yuqoridagi yuklash oynasi o'zi to'ldiradi."
     )
+    thumbnail = models.FileField(upload_to="thumbnails/", blank=True)
+    thumbnail_key = models.CharField(max_length=300, blank=True)
     transcode = models.BooleanField(
         default=False, help_text="Video H.264/AAC bo'lmasa belgilang (sekinroq, lekin hamma brauzerda o'ynaydi)"
     )
@@ -123,6 +177,30 @@ class Video(models.Model):
             return "-"
         done = self.segments.filter(uploaded=True).count()
         return f"{done}/{total}"
+
+
+class WatchHistory(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="watch_history")
+    video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="watch_history")
+    progress_seconds = models.PositiveIntegerField(default=0)
+    watched_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-watched_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "video"], name="unique_user_video_history")
+        ]
+
+
+class VideoLike(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="video_likes")
+    video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="likes")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "video"], name="unique_user_video_like")
+        ]
 
 
 class Segment(models.Model):
@@ -215,12 +293,17 @@ def delete_video_files(sender, instance, **kwargs):
     """Video o'chirilganda yuklangan asl fayl va vaqtinchalik segmentlar ham diskdan o'chadi."""
     if instance.source:
         instance.source.delete(save=False)
+    if instance.thumbnail:
+        instance.thumbnail.delete(save=False)
     shutil.rmtree(Path(settings.HLS_WORK_DIR) / instance.uid, ignore_errors=True)
-    if instance.source_key:
+    if instance.source_key or instance.thumbnail_key:
         from . import r2
 
-        try:
-            if r2.enabled():
-                r2.delete(instance.source_key)
-        except Exception:
-            pass  # R2'ga ulanib bo'lmasa ham video o'chirilaversin
+        if r2.enabled():
+            for key in (instance.source_key, instance.thumbnail_key):
+                if not key:
+                    continue
+                try:
+                    r2.delete(key)
+                except Exception:
+                    pass  # R2'ga ulanib bo'lmasa ham video o'chirilaversin

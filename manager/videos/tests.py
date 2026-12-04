@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 from uuid import UUID
@@ -6,7 +7,17 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from videos import cronjob_service, pa, pa_provisioner, services, temp_mail
-from videos.models import Account, AutoReloadJob, CronJobAccount, ProvisionJob, Segment, Video
+from videos.models import (
+    Account,
+    AppUser,
+    AutoReloadJob,
+    CronJobAccount,
+    ProvisionJob,
+    Segment,
+    Video,
+    VideoLike,
+    WatchHistory,
+)
 
 
 class UsernameBuilderTests(TestCase):
@@ -499,6 +510,7 @@ class SourceCleanupTests(TestCase):
             raise services.ProcessError("yuklash xatosi")
 
         with mock.patch.object(services, "remove_from_nodes"), mock.patch.object(services, "split"), \
+                mock.patch.object(services, "generate_thumbnail"), \
                 mock.patch.object(services, "allocate"), \
                 mock.patch.object(services, "upload", side_effect=boom if fail else None):
             return services.process_video(video.pk)
@@ -620,7 +632,8 @@ class AutoProcessOnSaveTests(TestCase):
             data["source"] = SimpleUploadedFile("clip.mp4", b"data", content_type="video/mp4")
         with patch.object(services, "process_in_background") as start, self.captureOnCommitCallbacks(execute=True):
             resp = self.client.post("/admin/videos/video/add/", data)
-        self.assertEqual(resp.status_code, 302, getattr(resp, "content", b"")[:300])
+        errors = resp.context["adminform"].form.errors if resp.status_code == 200 else b""
+        self.assertEqual(resp.status_code, 302, errors)
         return start, Video.objects.latest("id")
 
     def test_upload_starts_processing(self):
@@ -741,6 +754,7 @@ class R2Tests(TestCase):
             video = Video.objects.create(title="t", source_key="sources/abc/clip.mp4")
             effect = services.ProcessError("x") if fail else None
             with patch.object(services, "remove_from_nodes"), patch.object(services, "split"), \
+                    patch.object(services, "generate_thumbnail"), \
                     patch.object(services, "allocate"), patch.object(services, "upload", side_effect=effect), \
                     patch("videos.r2.delete") as delete:
                 services.process_video(video.pk)
@@ -760,3 +774,410 @@ class R2Tests(TestCase):
         with patch("videos.r2.delete") as delete:
             video.delete()
         delete.assert_called_once_with("sources/abc/clip.mp4")
+
+
+@override_settings(
+    VIDEO_API_KEY="test-video-api-key",
+    VIDEO_API_MAX_UPLOAD_MB=1,
+    PROCESSING_ENABLED=True,
+    R2_ENDPOINT_URL="",
+    R2_BUCKET="",
+    R2_ACCESS_KEY_ID="",
+    R2_SECRET_ACCESS_KEY="",
+)
+class VideoApiTests(TestCase):
+    api_header = {"HTTP_X_API_KEY": "test-video-api-key"}
+
+    def test_generate_thumbnail_saves_image_to_local_storage(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "source.mp4"
+            source.write_bytes(b"source")
+            video = Video.objects.create(title="Thumbnail", source_path=str(source))
+
+            def fake_ffmpeg(command, **kwargs):
+                Path(command[-1]).write_bytes(b"jpeg-preview")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with override_settings(
+                MEDIA_ROOT=root,
+                HLS_WORK_DIR=str(Path(root) / "hls"),
+                R2_ENDPOINT_URL="",
+                R2_BUCKET="",
+                R2_ACCESS_KEY_ID="",
+                R2_SECRET_ACCESS_KEY="",
+            ):
+                with patch("videos.services.subprocess.run", side_effect=fake_ffmpeg):
+                    services.generate_thumbnail(video)
+
+                video.refresh_from_db()
+                self.assertTrue(video.thumbnail.name.startswith("thumbnails/"))
+                with video.thumbnail.open("rb") as thumbnail:
+                    self.assertEqual(thumbnail.read(), b"jpeg-preview")
+
+    @override_settings(**R2_TEST)
+    def test_generate_thumbnail_persists_to_r2_when_enabled(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "source.mp4"
+            source.write_bytes(b"source")
+            video = Video.objects.create(title="R2 thumbnail", source_path=str(source))
+
+            def fake_ffmpeg(command, **kwargs):
+                Path(command[-1]).write_bytes(b"jpeg-preview")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with override_settings(HLS_WORK_DIR=str(Path(root) / "hls")):
+                with patch("videos.services.subprocess.run", side_effect=fake_ffmpeg), patch(
+                    "videos.services.r2.put_bytes"
+                ) as put:
+                    services.generate_thumbnail(video)
+
+            video.refresh_from_db()
+            self.assertEqual(video.thumbnail_key, f"thumbnails/{video.uid}.jpg")
+            self.assertFalse(video.thumbnail)
+            put.assert_called_once_with(video.thumbnail_key, b"jpeg-preview", "image/jpeg")
+
+    def test_api_requires_configured_key(self):
+        response = self.client.get("/api/v1/videos/")
+        self.assertEqual(response.status_code, 401)
+
+        with override_settings(VIDEO_API_KEY=""):
+            response = self.client.get("/api/v1/videos/", **self.api_header)
+        self.assertEqual(response.status_code, 503)
+
+    def test_list_and_detail_return_status_progress_and_playback_links(self):
+        video = Video.objects.create(title="Published video")
+        video.status = "ready"
+        video.playlist = "#EXTM3U\n"
+        video.save(update_fields=["status", "playlist"])
+        Segment.objects.create(
+            video=video,
+            index=0,
+            filename="seg_00000.ts",
+            duration=10,
+            size=100,
+            uploaded=True,
+        )
+
+        response = self.client.get("/api/v1/videos/?status=ready", **self.api_header)
+        self.assertEqual(response.status_code, 200)
+        item = response.json()["results"][0]
+        self.assertEqual(item["uid"], video.uid)
+        self.assertEqual(item["progress"], {"uploaded_segments": 1, "total_segments": 1})
+        self.assertIn(f"/watch/{video.uid}/", item["watch_url"])
+        self.assertIn(f"/v/{video.uid}/index.m3u8", item["playlist_url"])
+
+        detail = self.client.get(f"/api/v1/videos/{video.uid}/", **self.api_header)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["video"]["title"], "Published video")
+
+    def test_multipart_upload_starts_processing(self):
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                with patch("videos.api.services.process_in_background", return_value=True) as start:
+                    response = self.client.post(
+                        "/api/v1/videos/",
+                        {
+                            "file": SimpleUploadedFile("clip.mp4", b"video-data", content_type="video/mp4"),
+                            "title": "API upload",
+                            "transcode": "false",
+                        },
+                        **self.api_header,
+                    )
+
+        self.assertEqual(response.status_code, 202)
+        video = Video.objects.get(title="API upload")
+        self.assertEqual(video.status, "processing")
+        self.assertTrue(video.source)
+        start.assert_called_once_with(video.pk)
+
+    @override_settings(**R2_TEST)
+    def test_presigned_upload_creates_video_and_can_start_processing(self):
+        with patch("videos.api.r2.presign_put", return_value="https://r2.example/upload") as sign:
+            response = self.client.post(
+                "/api/v1/videos/presign/",
+                data='{"filename":"clip.mp4","title":"R2 upload"}',
+                content_type="application/json",
+                **self.api_header,
+            )
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        video = Video.objects.get(uid=data["video"]["uid"])
+        self.assertTrue(video.source_key.startswith("sources/"))
+        self.assertEqual(data["upload"]["url"], "https://r2.example/upload")
+        sign.assert_called_once_with(video.source_key)
+
+        with patch("videos.api.r2.exists", return_value=True), patch(
+            "videos.api.services.process_in_background", return_value=True
+        ) as start:
+            response = self.client.post(
+                f"/api/v1/videos/{video.uid}/process/", **self.api_header
+            )
+        self.assertEqual(response.status_code, 202)
+        start.assert_called_once_with(video.pk)
+
+    def test_local_thumbnail_is_served_and_missing_thumbnail_is_explicit(self):
+        import tempfile
+        from django.core.files.base import ContentFile
+
+        video = Video.objects.create(title="With thumbnail")
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                video.thumbnail.save("poster.jpg", ContentFile(b"jpeg-data"), save=True)
+                response = self.client.get(
+                    f"/api/v1/videos/{video.uid}/thumbnail/", **self.api_header
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], "image/jpeg")
+                self.assertEqual(b"".join(response.streaming_content), b"jpeg-data")
+
+        missing = Video.objects.create(title="No thumbnail")
+        response = self.client.get(
+            f"/api/v1/videos/{missing.uid}/thumbnail/", **self.api_header
+        )
+        self.assertEqual(response.status_code, 404)
+
+    @override_settings(**R2_TEST)
+    def test_r2_thumbnail_redirects_to_short_lived_presigned_url(self):
+        video = Video.objects.create(title="R2 thumbnail", thumbnail_key="thumbnails/test.jpg")
+        with patch("videos.api.r2.presign_get", return_value="https://r2.example/poster.jpg") as sign:
+            response = self.client.get(
+                f"/api/v1/videos/{video.uid}/thumbnail/", **self.api_header
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "https://r2.example/poster.jpg")
+        sign.assert_called_once_with("thumbnails/test.jpg", expires=300)
+
+    def test_process_endpoint_rejects_missing_source(self):
+        video = Video.objects.create(title="No source")
+        response = self.client.post(
+            f"/api/v1/videos/{video.uid}/process/", **self.api_header
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_delete_endpoint_removes_video(self):
+        video = Video.objects.create(title="Delete me")
+        with patch("videos.api.services.remove_from_nodes") as remove:
+            response = self.client.delete(
+                f"/api/v1/videos/{video.uid}/", **self.api_header
+            )
+        self.assertEqual(response.status_code, 204)
+        remove.assert_called_once()
+        self.assertFalse(Video.objects.filter(pk=video.pk).exists())
+
+
+@override_settings(
+    **R2_TEST,
+    PROCESSING_ENABLED=True,
+    VIDEO_API_MAX_UPLOAD_MB=1,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="noreply@example.com",
+)
+class MobileApiTests(TestCase):
+    def setUp(self):
+        response = self.client.post("/api/v2/session/")
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()
+        self.user_id = payload["user_id"]
+        self.token = payload["access_token"]
+        self.headers = {"HTTP_AUTHORIZATION": f"Bearer {self.token}"}
+        self.user = AppUser.objects.get(pk=self.user_id)
+
+    def _create_email_verified_user(self):
+        self.user.email = "creator@example.com"
+        self.user.email_verified = True
+        self.user.save(update_fields=["email", "email_verified"])
+
+    def test_guest_session_uses_separate_hashed_bearer_token(self):
+        self.assertNotEqual(self.user_id, self.token)
+        self.assertNotEqual(self.user.auth_token_hash, self.token)
+        self.assertEqual(
+            self.client.get("/api/v2/profile/").status_code,
+            401,
+        )
+        response = self.client.get("/api/v2/profile/", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["profile"]["user_id"], self.user_id)
+        self.assertFalse(response.json()["profile"]["can_upload"])
+
+    def test_profile_email_verification_enables_upload(self):
+        import re
+        from django.core import mail
+
+        response = self.client.patch(
+            "/api/v2/profile/",
+            data='{"first_name":"Ali","last_name":"Aliyev","email":"Creator@example.com","phone":"+998901234567"}',
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["profile"]["email"], "creator@example.com")
+        self.assertFalse(response.json()["profile"]["can_upload"])
+
+        response = self.client.post("/api/v2/profile/email/send/", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        code = re.search(r"\b\d{6}\b", mail.outbox[0].body).group()
+        response = self.client.post(
+            "/api/v2/profile/email/verify/",
+            data=json.dumps({"code": code}),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["profile"]["can_upload"])
+
+    def test_email_verification_is_throttled_and_limited(self):
+        self.user.email = "creator@example.com"
+        self.user.save(update_fields=["email"])
+        self.assertEqual(
+            self.client.post("/api/v2/profile/email/send/", **self.headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post("/api/v2/profile/email/send/", **self.headers).status_code,
+            429,
+        )
+
+    def test_feed_search_shorts_and_visibility(self):
+        public = Video.objects.create(title="Cooking lesson", status="ready", category="Food")
+        short = Video.objects.create(title="Quick recipe", status="ready", is_short=True)
+        Video.objects.create(title="Hidden cooking", status="ready", visibility="unlisted")
+        Video.objects.create(title="Not ready", status="processing")
+
+        response = self.client.get("/api/v2/feed/?kind=home&q=cooking", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["uid"] for item in response.json()["results"]], [public.uid])
+
+        response = self.client.get("/api/v2/feed/?kind=shorts", **self.headers)
+        self.assertEqual([item["uid"] for item in response.json()["results"]], [short.uid])
+
+    def test_watch_history_counts_first_view_only_and_tracks_progress(self):
+        video = Video.objects.create(title="Watched", status="ready", duration_seconds=42)
+        path = f"/api/v2/videos/{video.uid}/watch/"
+        response = self.client.post(
+            path,
+            data='{"progress_seconds":12}',
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["view_count"], 1)
+        self.client.post(
+            path,
+            data='{"progress_seconds":80}',
+            content_type="application/json",
+            **self.headers,
+        )
+        video.refresh_from_db()
+        self.assertEqual(video.view_count, 1)
+        self.assertEqual(WatchHistory.objects.get(user=self.user, video=video).progress_seconds, 42)
+        history = self.client.get("/api/v2/history/", **self.headers)
+        self.assertEqual(history.json()["results"][0]["video"]["uid"], video.uid)
+
+    def test_likes_are_idempotent_and_user_scoped(self):
+        video = Video.objects.create(title="Liked", status="ready")
+        path = f"/api/v2/videos/{video.uid}/like/"
+        self.assertEqual(self.client.post(path, **self.headers).json(), {"liked": True, "like_count": 1})
+        self.assertEqual(self.client.post(path, **self.headers).json(), {"liked": True, "like_count": 1})
+        self.assertEqual(self.client.delete(path, **self.headers).json(), {"liked": False, "like_count": 0})
+        self.assertFalse(VideoLike.objects.filter(user=self.user, video=video).exists())
+
+    def test_upload_requires_verified_email_and_checks_declared_size(self):
+        request = {
+            "filename": "lesson.mp4",
+            "size_bytes": 100,
+            "title": "Lesson",
+            "description": "Description",
+            "tags": ["learning", "video"],
+            "category": "Education",
+            "language": "uz",
+        }
+        response = self.client.post(
+            "/api/v2/videos/upload/",
+            data=json.dumps(request),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self._create_email_verified_user()
+        with patch("videos.mobile_api.r2.presign_put", return_value="https://r2.example/upload"):
+            response = self.client.post(
+                "/api/v2/videos/upload/",
+                data=json.dumps(request),
+                content_type="application/json",
+                **self.headers,
+            )
+        self.assertEqual(response.status_code, 201)
+        video = Video.objects.get(uid=response.json()["video"]["uid"])
+        self.assertEqual(video.owner, self.user)
+        self.assertEqual(video.tags, ["learning", "video"])
+        self.assertEqual(response.json()["upload"]["url"], "https://r2.example/upload")
+
+        request["size_bytes"] = 1024 * 1024 + 1
+        response = self.client.post(
+            "/api/v2/videos/upload/",
+            data=json.dumps(request),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 413)
+
+    def test_upload_processing_is_owner_scoped_and_checks_actual_size(self):
+        self._create_email_verified_user()
+        video = Video.objects.create(
+            owner=self.user,
+            title="Owned video",
+            source_key="sources/owner/video.mp4",
+        )
+        with patch("videos.mobile_api.r2.object_size", return_value=101), patch(
+            "videos.mobile_api.services.process_in_background", return_value=True
+        ) as process:
+            response = self.client.post(f"/api/v2/videos/{video.uid}/process/", **self.headers)
+        self.assertEqual(response.status_code, 202)
+        process.assert_called_once_with(video.pk)
+
+        other_video = Video.objects.create(title="Not owned", source_key="sources/other/video.mp4")
+        response = self.client.post(f"/api/v2/videos/{other_video.uid}/process/", **self.headers)
+        self.assertEqual(response.status_code, 404)
+
+        with patch("videos.mobile_api.r2.object_size", return_value=1024 * 1024 + 1), patch(
+            "videos.mobile_api.r2.delete"
+        ):
+            response = self.client.post(f"/api/v2/videos/{video.uid}/process/", **self.headers)
+        self.assertEqual(response.status_code, 413)
+
+
+class MediaDetailsTests(TestCase):
+    @patch(
+        "videos.services.subprocess.run",
+        return_value=MagicMock(
+            returncode=0,
+            stdout='{"streams":[{"width":720,"height":1280}],"format":{"duration":"60"}}',
+            stderr="",
+        ),
+    )
+    def test_portrait_video_at_sixty_seconds_is_classified_as_short(self, run):
+        self.assertEqual(services.media_details("clip.mp4"), (60.0, True))
+        self.assertIn("-show_entries", run.call_args.args[0])
+
+    @patch(
+        "videos.services.subprocess.run",
+        return_value=MagicMock(
+            returncode=0,
+            stdout='{"streams":[{"width":1280,"height":720}],"format":{"duration":"20"}}',
+            stderr="",
+        ),
+    )
+    def test_landscape_video_is_not_classified_as_short(self, run):
+        self.assertEqual(services.media_details("clip.mp4"), (20.0, False))
