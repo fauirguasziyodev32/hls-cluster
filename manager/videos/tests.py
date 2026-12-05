@@ -1904,6 +1904,26 @@ class ResumeAfterRestartTests(TestCase):
             self.assertEqual(services.resume_orphaned(), [self.video.pk])
         start.assert_called_once_with(self.video.pk)
 
+    def test_new_video_with_segments_is_also_resumed(self):
+        Video.objects.filter(pk=self.video.pk).update(status="new")
+        Video.objects.create(title="Hali boshlanmagan", status="new")
+        with patch.object(services, "process_in_background", return_value=True) as start:
+            self.assertEqual(services.resume_orphaned(), [self.video.pk])
+
+    def test_status_stays_processing_after_fresh_split(self):
+        seen = []
+        with (
+            patch.object(services, "resplit_keeping_progress", return_value=False),
+            patch.object(services, "remove_from_nodes", side_effect=lambda v: setattr(v, "status", "new")),
+            patch.object(services, "split", side_effect=lambda v: seen.append(Video.objects.get(pk=v.pk).status)),
+            patch.object(services, "generate_thumbnail"),
+            patch.object(services, "allocate"),
+            patch.object(services, "upload"),
+            patch.object(services, "_notify_admins"),
+        ):
+            services.process_video(self.video.pk)
+        self.assertEqual(seen, ["processing"])
+
     def test_orphan_check_runs_once_per_process(self):
         services._orphans_checked = False
         with patch.object(services.threading, "Thread") as thread:

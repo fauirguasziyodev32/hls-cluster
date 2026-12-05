@@ -12,6 +12,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import cronjob_service, pa, pa_provisioner, r2
@@ -515,6 +516,9 @@ def process_video(video_id):
             resumable = True
         if not resumable:
             remove_from_nodes(video)
+            # remove_from_nodes statusni "new" qiladi — ishlov davomida "processing" bo'lib tursin.
+            video.status = "processing"
+            video.save(update_fields=["status"])
             split(video)
         if not video.thumbnail and not video.thumbnail_key:
             generate_thumbnail(video)
@@ -582,7 +586,9 @@ _orphans_checked = False
 def resume_orphaned():
     """Bazada "processing", lekin shu jarayonda ishlamayotgan videolarni qayta boshlaydi."""
     started = []
-    for pk in Video.objects.filter(status="processing").values_list("pk", flat=True):
+    # Eski xato tufayli ishlov paytida status "new" bo'lib qolgan, lekin segmentlari bor videolar ham.
+    orphans = Video.objects.filter(Q(status="processing") | Q(status="new", segments__isnull=False)).distinct()
+    for pk in orphans.values_list("pk", flat=True):
         if process_in_background(pk):
             print(f"Qolib ketgan video #{pk} qayta ishlanmoqda")
             started.append(pk)
