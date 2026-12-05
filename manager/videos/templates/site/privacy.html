@@ -1,0 +1,63 @@
+{% extends "site/base.html" %}
+{% block title %}Maxfiylik siyosati — Tomosha{% endblock %}
+{% block content %}
+<h1>Maxfiylik siyosati</h1>
+<p class="muted">Oxirgi yangilanish: {{ updated }}</p>
+<p>Ushbu siyosat Tomosha mobil ilovasi va videos.ziyodev.uz xizmati (keyingi o'rinlarda — «Xizmat»)
+qanday ma'lumotlarni yig'ishi, ulardan qanday foydalanishi va ularni qanday himoya qilishini tushuntiradi.</p>
+
+<h2>Qanday ma'lumotlar yig'iladi</h2>
+<ul>
+  <li><b>Akkaunt ma'lumotlari.</b> Apple yoki Google orqali kirganingizda: provayder bergan
+    identifikator, email manzil va (agar ruxsat bersangiz) ism-familiya. Profilda o'zingiz kiritgan ism,
+    email va telefon raqami.</li>
+  <li><b>Siz joylagan kontent.</b> Yuklagan videolaringiz, ularning sarlavhasi, tavsifi, teglari va
+    preview rasmi.</li>
+  <li><b>Foydalanish ma'lumotlari.</b> Tomosha tarixi (qaysi video va qayerigacha ko'rilgani),
+    yoqtirishlar va ko'rishlar soni.</li>
+  <li><b>Texnik ma'lumotlar.</b> Kirish tokeni (qurilmangizning xavfsiz xotirasida saqlanadi; serverda
+    faqat uning xeshi turadi) va xizmat ishlashi uchun zarur bo'lgan so'rov jurnallari.</li>
+</ul>
+<p>Biz kontaktlaringiz, joylashuvingiz yoki boshqa ilovalardagi ma'lumotlaringizni yig'maymiz.
+Galereyaga ruxsat faqat siz tanlagan videoni yuklash uchun ishlatiladi.</p>
+
+<h2>Ma'lumotlardan foydalanish</h2>
+<ul>
+  <li>akkauntingizni yaratish va unga turli qurilmalardan kirish;</li>
+  <li>videolarni ko'rsatish, tarix va yoqtirishlarni saqlash, ko'rishni to'xtagan joydan davom ettirish;</li>
+  <li>yuklangan videolarni qayta ishlash va moderatsiya qilish (administrator e'lon qilishdan oldin
+    ko'rib chiqadi);</li>
+  <li>email manzilingizni tasdiqlash va xizmat bo'yicha zarur xabarlarni yuborish.</li>
+</ul>
+<p>Ma'lumotlaringiz sotilmaydi va reklama maqsadida uchinchi shaxslarga berilmaydi.</p>
+
+<h2>Google foydalanuvchi ma'lumotlari</h2>
+<p>Google orqali kirishda biz faqat asosiy profil ma'lumotlarini (Google identifikatori, email va ism)
+olamiz va ulardan faqat sizni tanib, akkauntingizga kiritish uchun foydalanamiz. Tomosha'ning Google
+API'laridan olingan ma'lumotlardan foydalanishi
+<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
+Policy</a> talablariga, jumladan Limited Use talablariga mos keladi.</p>
+
+<h2>Ma'lumotlar qayerda saqlanadi</h2>
+<p>Xizmat quyidagi provayderlar infratuzilmasidan foydalanadi: Render (server va ma'lumotlar bazasi),
+Cloudflare R2 (yuklangan asl fayllar), PythonAnywhere (video segmentlarini uzatish), Apple va Google
+(kirish), Telegram (administratorga moderatsiya xabarlari). Ular ma'lumotlarni faqat Xizmat ishlashi
+uchun qayta ishlaydi.</p>
+
+<h2>Saqlash muddati va o'chirish</h2>
+<p>Ma'lumotlar akkauntingiz mavjud ekan saqlanadi. Akkaunt va unga bog'liq ma'lumotlarni (videolar,
+tarix, yoqtirishlar) o'chirishni so'rash uchun {% if contact_email %}<a href="mailto:{{ contact_email }}">{{ contact_email }}</a>{% else %}xizmat administratori{% endif %}
+manziliga yozing — so'rov 30 kun ichida bajariladi. O'zingiz yuklagan videoni ilova ichidan ham
+o'chirishingiz mumkin. Apple orqali kirgan bo'lsangiz, Apple ID sozlamalarida ilovaga berilgan ruxsatni
+istalgan vaqtda bekor qilishingiz mumkin.</p>
+
+<h2>Xavfsizlik</h2>
+<p>Barcha ulanishlar HTTPS orqali shifrlanadi, kirish tokenlari serverda xesh ko'rinishida saqlanadi.</p>
+
+<h2>Bolalar</h2>
+<p>Xizmat 13 yoshdan kichik bolalarga mo'ljallanmagan va ulardan ataylab ma'lumot yig'ilmaydi.</p>
+
+<h2>O'zgarishlar va aloqa</h2>
+<p>Siyosat o'zgarsa, ushbu sahifa yangilanadi. Savollar bo'yicha:
+{% if contact_email %}<a href="mailto:{{ contact_email }}">{{ contact_email }}</a>{% else %}xizmat administratori{% endif %}.</p>
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends "site/base.html" %}
+{% block title %}Foydalanish shartlari — Tomosha{% endblock %}
+{% block content %}
+<h1>Foydalanish shartlari</h1>
+<p class="muted">Oxirgi yangilanish: {{ updated }}</p>
+<p>Tomosha ilovasidan foydalanib, siz quyidagi shartlarga rozilik bildirasiz.</p>
+<h2>Kontent</h2>
+<p>Siz faqat o'zingizga tegishli yoki joylashga huquqingiz bo'lgan videolarni yuklaysiz. Qonunga zid,
+zo'ravonlikni targ'ib qiluvchi, haqoratli yoki boshqalarning mualliflik huquqini buzadigan kontent
+taqiqlanadi. Yuklangan videolar e'lon qilinishidan oldin administrator tomonidan ko'rib chiqiladi va
+qoidalarga mos kelmasa rad etilishi yoki o'chirilishi mumkin.</p>
+<h2>Akkaunt</h2>
+<p>Akkauntingiz xavfsizligi uchun siz javobgarsiz. Qoidalarni buzgan akkauntlar cheklanishi mumkin.</p>
+<h2>Xizmat</h2>
+<p>Xizmat «boricha» taqdim etiladi; uzilishsiz ishlashi kafolatlanmaydi. Shartlar o'zgarishi mumkin —
+yangilangan shartlar shu sahifada e'lon qilinadi.</p>
+<h2>Aloqa</h2>
+<p>{% if contact_email %}<a href="mailto:{{ contact_email }}">{{ contact_email }}</a>{% else %}xizmat administratori{% endif %}</p>
+{% endblock %}

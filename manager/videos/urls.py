@@ -1,9 +1,12 @@
 from django.urls import path
 
-from . import api, mobile_api, views
+from . import api, mobile_api, site_pages, views
 
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
+    path("app/", site_pages.home, name="site-home"),
+    path("privacy/", site_pages.privacy, name="site-privacy"),
+    path("terms/", site_pages.terms, name="site-terms"),
     path("api/v2/profile/", mobile_api.api_profile, name="mobile-profile"),
     path("api/v2/auth/social/", mobile_api.api_social_login, name="mobile-social-login"),
     path(

@@ -2035,3 +2035,12 @@ class SocialLoginTests(TestCase):
             social_auth.verify("google", "not-a-jwt")
         with override_settings(GOOGLE_CLIENT_IDS=[]), self.assertRaises(social_auth.SocialAuthError):
             social_auth.verify("google", "a.b.c")
+
+
+class PublicPagesTests(TestCase):
+    def test_pages_render_without_login(self):
+        for url, text in (("/app/", "Tomosha"), ("/privacy/", "Maxfiylik siyosati"), ("/terms/", "Foydalanish shartlari")):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200, url)
+            self.assertContains(resp, text)
+        self.assertContains(self.client.get("/privacy/"), "Limited Use")
