@@ -8,7 +8,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.db.models.functions import Lower
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -236,6 +236,21 @@ class VideoLike(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["user", "video"], name="unique_user_video_like")
+        ]
+
+
+class Follow(models.Model):
+    """Obuna: follower kanal (boshqa AppUser) videolarini kuzatadi."""
+
+    follower = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="following")
+    channel = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="followers")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["follower", "channel"], name="unique_follow"),
+            models.CheckConstraint(condition=~Q(follower=F("channel")), name="no_self_follow"),
         ]
 
 

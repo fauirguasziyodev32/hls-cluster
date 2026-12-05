@@ -1,4 +1,5 @@
 import json
+import uuid
 import logging
 import secrets
 import smtplib
@@ -13,7 +14,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, Max, OuterRef, Q
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
@@ -21,7 +22,15 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from . import avatars, mailer, r2, services, social_auth, telegram_bot
-from .models import AppUser, AppUserToken, NotificationSettings, Video, VideoLike, WatchHistory
+from .models import (
+    AppUser,
+    AppUserToken,
+    Follow,
+    NotificationSettings,
+    Video,
+    VideoLike,
+    WatchHistory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +400,16 @@ def api_feed(request):
     category = request.GET.get("category", "").strip()
     if category:
         videos = videos.filter(category__iexact=category)
+    # Obunalar lentasi: faqat obuna bo'lingan kanallar videolari.
+    if request.GET.get("following") in {"1", "true"}:
+        videos = videos.filter(owner__followers__follower=user)
+    # Bitta kanal videolari.
+    owner = request.GET.get("owner", "").strip()
+    if owner:
+        try:
+            videos = videos.filter(owner_id=uuid.UUID(owner))
+        except ValueError:
+            return JsonResponse({"error": "owner noto'g'ri"}, status=400)
     try:
         page_number = int(request.GET.get("page", "1"))
         page_size = int(request.GET.get("page_size", "20"))
@@ -732,3 +751,101 @@ def api_user_avatar(request, user_id):
     response = redirect(r2.presign_get(owner.avatar_key, expires=3600))
     response["Cache-Control"] = "private, max-age=3000"
     return response
+
+
+def _public_videos():
+    return Video.objects.filter(status="ready", moderation="approved", visibility="public")
+
+
+def _channel_data(request, channel, user, **extra):
+    data = {
+        "user_id": str(channel.pk),
+        "name": str(channel),
+        "avatar_url": _avatar_url(request, channel.pk, channel.avatar_key, channel.avatar_updated_at),
+        "is_me": channel.pk == user.pk,
+    }
+    data.update(extra)
+    return data
+
+
+@csrf_exempt
+def api_channel(request, user_id):
+    """Kanal sahifasi uchun: nomi, rasmi, obunachilar soni, obuna holati."""
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if request.method != "GET":
+        return _method_not_allowed(["GET"])
+    channel = get_object_or_404(AppUser, pk=user_id)
+    return JsonResponse(
+        {
+            "channel": _channel_data(
+                request,
+                channel,
+                user,
+                follower_count=channel.followers.count(),
+                video_count=_public_videos().filter(owner=channel).count(),
+                following=Follow.objects.filter(follower=user, channel=channel).exists(),
+            )
+        }
+    )
+
+
+@csrf_exempt
+def api_channel_follow(request, user_id):
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if request.method not in {"POST", "DELETE"}:
+        return _method_not_allowed(["POST", "DELETE"])
+    channel = get_object_or_404(AppUser, pk=user_id)
+    if channel.pk == user.pk:
+        return JsonResponse({"error": "O'zingizga obuna bo'lib bo'lmaydi"}, status=400)
+    if request.method == "POST":
+        Follow.objects.get_or_create(follower=user, channel=channel)
+    else:
+        Follow.objects.filter(follower=user, channel=channel).delete()
+    return JsonResponse(
+        {
+            "following": request.method == "POST",
+            "follower_count": channel.followers.count(),
+        }
+    )
+
+
+@csrf_exempt
+def api_following(request):
+    """Obuna bo'lingan kanallar: eng so'nggi video yuklagani birinchi."""
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if request.method != "GET":
+        return _method_not_allowed(["GET"])
+    channels = (
+        AppUser.objects.filter(followers__follower=user)
+        .annotate(
+            latest_video_at=Max(
+                "videos__created_at",
+                filter=Q(
+                    videos__status="ready",
+                    videos__moderation="approved",
+                    videos__visibility="public",
+                ),
+            ),
+            followed_at=Max("followers__created_at", filter=Q(followers__follower=user)),
+        )
+        .order_by(F("latest_video_at").desc(nulls_last=True), "-followed_at")
+    )
+    return JsonResponse(
+        {
+            "results": [
+                _channel_data(
+                    request,
+                    c,
+                    user,
+                    latest_video_at=c.latest_video_at.isoformat() if c.latest_video_at else None,
+                )
+                for c in channels
+            ]
+        }
+    )

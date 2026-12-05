@@ -192,3 +192,14 @@ Server tokenni provayderning JWKS kalitlari bilan tekshiradi (`aud` — `GOOGLE_
 email boshqa profilda bo'lsa, javobda `switched: true`, `user_id` va yangi `access_token` keladi —
 ilova tokenni almashtiradi. Aks holda joriy profil bog'lanadi va email tasdiqlangan hisoblanadi.
 Token yaroqsiz bo'lsa `400` (401 emas — u sessiya yaroqsizligini bildiradi).
+
+## Obunalar (follow)
+
+| So'rov | Javob |
+|---|---|
+| `GET /api/v2/users/<user_id>/` | `{"channel": {user_id, name, avatar_url, is_me, follower_count, video_count, following}}` |
+| `POST /api/v2/users/<user_id>/follow/` | `{"following": true, "follower_count": n}` — o'ziga obuna bo'lib bo'lmaydi (400) |
+| `DELETE /api/v2/users/<user_id>/follow/` | `{"following": false, "follower_count": n}` |
+| `GET /api/v2/following/` | `{"results": [channel + latest_video_at]}` — eng so'nggi video yuklagani birinchi |
+| `GET /api/v2/feed/?kind=all&following=1` | Obuna bo'lingan kanallar videolari |
+| `GET /api/v2/feed/?kind=all&owner=<user_id>` | Bitta kanal videolari |

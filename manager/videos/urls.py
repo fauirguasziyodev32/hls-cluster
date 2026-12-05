@@ -11,6 +11,9 @@ urlpatterns = [
     path("api/v2/auth/social/", mobile_api.api_social_login, name="mobile-social-login"),
     path("api/v2/profile/avatar/", mobile_api.api_profile_avatar, name="mobile-profile-avatar"),
     path("api/v2/users/<uuid:user_id>/avatar/", mobile_api.api_user_avatar, name="mobile-user-avatar"),
+    path("api/v2/users/<uuid:user_id>/", mobile_api.api_channel, name="mobile-channel"),
+    path("api/v2/users/<uuid:user_id>/follow/", mobile_api.api_channel_follow, name="mobile-channel-follow"),
+    path("api/v2/following/", mobile_api.api_following, name="mobile-following"),
     path(
         "api/v2/profile/email/send/",
         mobile_api.api_email_verification_send,

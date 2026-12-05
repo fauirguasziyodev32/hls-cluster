@@ -2092,3 +2092,55 @@ class AvatarTests(TestCase):
             resp = self.client.delete("/api/v2/profile/avatar/", **self.h)
         self.assertIsNone(resp.json()["profile"]["avatar_url"])
         delete.assert_called_once_with("avatars/x/y.jpg")
+
+
+class FollowTests(TestCase):
+    def _session(self):
+        data = self.client.post("/api/v2/session/").json()
+        return AppUser.objects.get(pk=data["user_id"]), {"HTTP_AUTHORIZATION": f"Bearer {data['access_token']}"}
+
+    def setUp(self):
+        self.me, self.h = self._session()
+        self.a, _ = self._session()
+        self.b, _ = self._session()
+        self.a.first_name = "Ali"
+        self.a.save()
+
+    def _video(self, owner, title, **kw):
+        kw.setdefault("status", "ready")
+        kw.setdefault("moderation", "approved")
+        return Video.objects.create(owner=owner, title=title, source_key=f"sources/{title}.mp4", **kw)
+
+    def test_follow_unfollow_and_channel(self):
+        url = f"/api/v2/users/{self.a.pk}/follow/"
+        resp = self.client.post(url, **self.h)
+        self.assertEqual(resp.json(), {"following": True, "follower_count": 1})
+        self.client.post(url, **self.h)  # takroriy — xato emas
+        ch = self.client.get(f"/api/v2/users/{self.a.pk}/", **self.h).json()["channel"]
+        self.assertEqual((ch["name"], ch["following"], ch["follower_count"], ch["is_me"]), ("Ali", True, 1, False))
+        resp = self.client.delete(url, **self.h)
+        self.assertEqual(resp.json(), {"following": False, "follower_count": 0})
+
+    def test_cannot_follow_self(self):
+        resp = self.client.post(f"/api/v2/users/{self.me.pk}/follow/", **self.h)
+        self.assertEqual(resp.status_code, 400)
+
+    def test_following_list_and_feed(self):
+        self._video(self.a, "a-old")
+        self._video(self.b, "b-new")
+        self._video(self.b, "b-pending", moderation="pending")
+        Video.objects.filter(title="a-old").update(created_at=timezone.now() - timedelta(days=2))
+        for u in (self.a, self.b):
+            self.client.post(f"/api/v2/users/{u.pk}/follow/", **self.h)
+        stranger, _ = self._session()
+        self._video(stranger, "stranger")
+
+        channels = self.client.get("/api/v2/following/", **self.h).json()["results"]
+        self.assertEqual([c["user_id"] for c in channels], [str(self.b.pk), str(self.a.pk)])
+
+        feed = self.client.get("/api/v2/feed/?kind=all&following=1", **self.h).json()
+        self.assertEqual([v["title"] for v in feed["results"]], ["b-new", "a-old"])
+        one = self.client.get(f"/api/v2/feed/?kind=all&owner={self.a.pk}", **self.h).json()
+        self.assertEqual([v["title"] for v in one["results"]], ["a-old"])
+        bad = self.client.get("/api/v2/feed/?kind=all&owner=nope", **self.h)
+        self.assertEqual(bad.status_code, 400)
