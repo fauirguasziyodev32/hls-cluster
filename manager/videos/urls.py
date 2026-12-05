@@ -31,6 +31,7 @@ urlpatterns = [
     ),
     path("api/v2/feed/", mobile_api.api_feed, name="mobile-feed"),
     path("api/v2/categories/", catalog_api.api_categories, name="mobile-categories"),
+    path("api/v2/categories/<int:category_id>/", catalog_api.api_category_detail, name="mobile-category-detail"),
     path("api/v2/playlists/", catalog_api.api_playlists, name="mobile-playlists"),
     path("api/v2/playlists/<slug:uid>/", catalog_api.api_playlist_detail, name="mobile-playlist-detail"),
     path("api/v2/playlists/<slug:uid>/videos/", catalog_api.api_playlist_videos, name="mobile-playlist-videos"),

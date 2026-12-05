@@ -26,6 +26,8 @@ MAX_PLAYLIST_VIDEOS = 500
 
 def category_data(category):
     return {
+        "id": category.pk,
+        "kind": category.kind,
         "name": category.name,
         "name_ru": category.name_ru,
         "name_en": category.name_en,
@@ -54,19 +56,91 @@ def resolve_category(value, kind="video"):
     return match.name, None
 
 
+def _category_fields(data, category):
+    """Ilovadan kelgan maydonlarni tekshirib, [category] ga yozadi."""
+    for name, limit in (("name", 60), ("name_ru", 60), ("name_en", 60), ("icon", 16)):
+        if name not in data:
+            continue
+        value = data.get(name)
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError(f"{name} matn bo'lishi kerak")
+        value = value.strip()
+        if len(value) > limit:
+            raise ValueError(f"{name} {limit} belgidan oshmasin")
+        setattr(category, name, value)
+    for name in ("enabled", "show_on_home", "allow_upload"):
+        if name in data:
+            if not isinstance(data[name], bool):
+                raise ValueError(f"{name} true/false bo'lishi kerak")
+            setattr(category, name, data[name])
+    if not category.name:
+        raise ValueError("Kategoriya nomi kerak")
+    duplicate = Category.objects.filter(kind=category.kind, name__iexact=category.name).exclude(pk=category.pk)
+    if duplicate.exists():
+        raise ValueError("Bunday nomli kategoriya allaqachon bor")
+
+
 @csrf_exempt
 def api_categories(request):
-    """GET ?kind=video|music — faol kategoriyalar admin belgilagan tartibda."""
-    _, denied = _require_user(request)
+    """GET ?kind=video|music — faol kategoriyalar admin belgilagan tartibda.
+    POST (faqat ilova admini) — {kind, name, name_ru?, name_en?, icon?} yangi kategoriya."""
+    user, denied = _require_user(request)
     if denied:
         return denied
+    if request.method == "POST":
+        if not user.is_admin:
+            return JsonResponse({"error": "Kategoriya qo'shish faqat admin uchun"}, status=403)
+        data = _json_body(request)
+        if data is None:
+            return JsonResponse({"error": "JSON object yuboring"}, status=400)
+        kind = data.get("kind", "video")
+        if kind not in {"video", "music"}:
+            return JsonResponse({"error": "kind video yoki music bo'lishi kerak"}, status=400)
+        last = Category.objects.filter(kind=kind).aggregate(m=Max("order"))["m"]
+        category = Category(kind=kind, order=(last or 0) + 10)
+        try:
+            _category_fields(data, category)
+        except ValueError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+        category.save()
+        return JsonResponse({"category": category_data(category)}, status=201)
     if request.method != "GET":
-        return _method_not_allowed(["GET"])
+        return _method_not_allowed(["GET", "POST"])
     kind = request.GET.get("kind", "video")
     if kind not in {"video", "music"}:
         return JsonResponse({"error": "kind video yoki music bo'lishi kerak"}, status=400)
     categories = Category.objects.filter(kind=kind, enabled=True)
     return JsonResponse({"kind": kind, "results": [category_data(c) for c in categories]})
+
+
+@csrf_exempt
+def api_category_detail(request, category_id):
+    """PATCH — nomi/emoji/bayroqlar; DELETE — o'chirish. Faqat ilova admini.
+    O'chirilgan kategoriyadagi videolar joyida qoladi (faqat filtrda chiqmaydi)."""
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if not user.is_admin:
+        return JsonResponse({"error": "Faqat admin uchun"}, status=403)
+    category = Category.objects.filter(pk=category_id).first()
+    if category is None:
+        return JsonResponse({"error": "Kategoriya topilmadi"}, status=404)
+    if request.method == "DELETE":
+        category.delete()
+        return JsonResponse({"deleted": True})
+    if request.method != "PATCH":
+        return _method_not_allowed(["PATCH", "DELETE"])
+    data = _json_body(request)
+    if data is None:
+        return JsonResponse({"error": "JSON object yuboring"}, status=400)
+    try:
+        _category_fields(data, category)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    category.save()
+    return JsonResponse({"category": category_data(category)})
 
 
 # ---------------------------------------------------------------------------

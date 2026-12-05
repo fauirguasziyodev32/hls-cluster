@@ -2476,6 +2476,28 @@ class CategoryApiTests(CatalogTestBase):
         self.assertEqual(ok.json()["video"]["category"], "Film")  # kanonik nom
 
 
+    def test_app_admin_creates_edits_deletes(self):
+        body = {"kind": "video", "name": "Baliq ovi", "name_ru": "Рыбалка", "icon": "🎣"}
+        self.assertEqual(self._json("post", "/api/v2/categories/", body).status_code, 403)
+        self.me.is_admin = True
+        self.me.save(update_fields=["is_admin"])
+        resp = self._json("post", "/api/v2/categories/", body)
+        self.assertEqual(resp.status_code, 201)
+        cat = resp.json()["category"]
+        self.assertEqual(self._json("post", "/api/v2/categories/", body).status_code, 400)  # takror
+        self.assertEqual(self._json("post", "/api/v2/categories/", {"name": " "}).status_code, 400)
+        names = [c["name"] for c in self.client.get("/api/v2/categories/", **self.h).json()["results"]]
+        self.assertEqual(names[-1], "Baliq ovi")  # oxiriga qo'shiladi
+
+        url = f"/api/v2/categories/{cat['id']}/"
+        edited = self._json("patch", url, {"name": "Sayr", "show_on_home": False}).json()["category"]
+        self.assertEqual((edited["name"], edited["show_on_home"]), ("Sayr", False))
+        self.assertEqual(self.client.delete(url, **self.oh).status_code, 403)
+        self.assertEqual(self.client.delete(url, **self.h).json(), {"deleted": True})
+        self.assertFalse(Category.objects.filter(pk=cat["id"]).exists())
+        self.assertTrue(self.client.get("/api/v2/profile/", **self.h).json()["profile"]["is_admin"])
+
+
 class PlaylistApiTests(CatalogTestBase):
     def test_create_add_list_and_home(self):
         v1 = self._video(self.me, "one", duration_seconds=60)
@@ -2559,6 +2581,22 @@ class TrackApiTests(CatalogTestBase):
         self.assertEqual(self.client.post(f"/api/v2/tracks/{uid}/like/", **self.oh).json()["like_count"], 1)
         self.client.post(f"/api/v2/tracks/{uid}/play/", **self.oh)
         self.assertEqual(Track.objects.get(uid=uid).play_count, 1)
+
+    def test_lyrics_plain_lrc_and_srt(self, *_):
+        plain = self._upload(lyrics="Birinchi satr\nIkkinchi satr").json()["track"]
+        self.assertEqual((plain["has_lyrics"], plain["lyrics_synced"]), (True, False))
+        self.assertNotIn("lyrics", plain)  # ro'yxatlarda matn yuborilmaydi
+        detail = self.client.get(f"/api/v2/tracks/{plain['uid']}/", **self.h).json()["track"]
+        self.assertEqual(detail["lyrics"], "Birinchi satr\nIkkinchi satr")
+
+        srt = "1\n00:00:01,500 --> 00:00:03,000\n<i>Salom</i>\n\n2\n00:01:02,250 --> 00:01:04,000\nDunyo\nkeng\n"
+        uid = self._upload(lyrics=srt).json()["track"]["uid"]
+        track = Track.objects.get(uid=uid)
+        self.assertEqual(track.lyrics, "[00:01.50] Salom\n[01:02.25] Dunyo keng")
+        patched = self._json("patch", f"/api/v2/tracks/{uid}/", {"lyrics": "[00:05.00] Yangi"}).json()["track"]
+        self.assertTrue(patched["lyrics_synced"])
+        self.assertEqual(patched["lyrics"], "[00:05.00] Yangi")
+        self.assertEqual(self._upload(lyrics="x" * 20001).status_code, 400)
 
     def test_validation(self, *_):
         self.assertEqual(self._upload(filename="x.exe").status_code, 400)

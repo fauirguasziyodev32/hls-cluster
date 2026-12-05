@@ -12,6 +12,7 @@ from django.utils.html import format_html
 from . import cronjob_service, notify, pa, pa_provisioner, r2, services
 from .models import (
     Account,
+    AppUser,
     AutoProvisionSettings,
     AutoReloadJob,
     Category,
@@ -556,7 +557,7 @@ class TrackAdmin(admin.ModelAdmin):
     raw_id_fields = ["owner", "clip"]
     readonly_fields = ["uid", "listen", "audio_size", "status", "play_count", "like_count", "created_at"]
     fields = [
-        "uid", "listen", "title", "artist", "album", "genre", "duration_seconds", "clip", "owner",
+        "uid", "listen", "title", "artist", "album", "genre", "duration_seconds", "lyrics", "clip", "owner",
         "status", "moderation", "audio_size", "play_count", "like_count", "created_at",
     ]
     actions = ["approve", "reject"]
@@ -593,3 +594,19 @@ class TrackAdmin(admin.ModelAdmin):
         for track in queryset:
             _delete_objects(track)
         super().delete_queryset(request, queryset)
+
+
+@admin.register(AppUser)
+class AppUserAdmin(admin.ModelAdmin):
+    """Ilova foydalanuvchilari. "Ilova admini" yoqilsa, u ilovaning o'zida
+    kategoriyalarni qo'shishi, tahrirlashi va o'chirishi mumkin."""
+
+    list_display = ["__str__", "email", "email_verified", "is_admin", "created_at"]
+    list_filter = ["is_admin", "email_verified"]
+    list_editable = ["is_admin"]
+    search_fields = ["email", "first_name", "last_name", "phone"]
+    fields = ["first_name", "last_name", "email", "email_verified", "phone", "is_admin", "created_at"]
+    readonly_fields = ["email", "email_verified", "created_at"]
+
+    def has_add_permission(self, request):
+        return False  # foydalanuvchilar faqat ilovadan ro'yxatdan o'tadi

@@ -5,6 +5,7 @@ qayta ishlamaydi — tinglash ham R2'dan muddatli havola orqali. Trekka klip sif
 egasining videosi biriktirilishi mumkin.
 """
 import logging
+import re
 import uuid
 from pathlib import Path
 
@@ -50,7 +51,38 @@ def _clip_data(request, track, user):
     return {k: data[k] for k in ("uid", "title", "thumbnail_url", "duration_seconds", "playlist_url")}
 
 
-def track_data(request, track, user):
+MAX_LYRICS_CHARS = 20000
+_SRT_TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->")
+_LRC_LINE = re.compile(r"^\s*\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]", re.M)
+
+
+def normalize_lyrics(text):
+    """Qo'shiq matnini saqlashga tayyorlaydi.
+    SRT subtitr kelsa — LRC ko'rinishiga o'tkaziladi ("[mm:ss.xx] satr"), shunda ilova
+    bitta formatni sinxron ko'rsatadi. Oddiy matn va LRC o'zgarishsiz qoladi."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not _SRT_TIME.search(text):
+        return text
+    lines = []
+    for block in re.split(r"\n\s*\n", text):
+        match = _SRT_TIME.search(block)
+        if not match:
+            continue
+        h, m, sec, ms = match.groups()
+        start = int(h) * 3600 + int(m) * 60 + int(sec) + int(ms.ljust(3, "0")) / 1000
+        body_lines = block[match.end():].split("\n")[1:]
+        body = " ".join(line.strip() for line in body_lines if line.strip())
+        body = re.sub(r"<[^>]+>", "", body)  # <i>...</i> kabi teglar
+        minutes, seconds = divmod(start, 60)
+        lines.append(f"[{int(minutes):02d}:{seconds:05.2f}] {body}")
+    return "\n".join(lines)
+
+
+def lyrics_synced(text):
+    return bool(_LRC_LINE.search(text or ""))
+
+
+def track_data(request, track, user, full=False):
     liked = getattr(track, "liked_by_user", None)
     if liked is None:
         liked = track.likes.filter(user=user).exists()
@@ -72,12 +104,16 @@ def track_data(request, track, user):
         if track.cover_key
         else None,
         "clip": _clip_data(request, track, user),
+        "has_lyrics": bool(track.lyrics),
+        "lyrics_synced": lyrics_synced(track.lyrics),
         "owner": {
             "user_id": str(track.owner_id),
             "name": str(track.owner),
             "avatar_url": _avatar_url(request, track.owner_id, track.owner.avatar_key, track.owner.avatar_updated_at),
         },
         "created_at": track.created_at.isoformat(),
+        # Matn katta bo'lishi mumkin — faqat bitta trek so'ralganda yuboriladi.
+        **({"lyrics": track.lyrics} if full else {}),
     }
 
 
@@ -201,6 +237,9 @@ def api_track_upload(request):
             raise ValueError(error)
         duration = _duration(data.get("duration_seconds"))
         clip = _own_clip(user, data.get("clip_uid"))
+        lyrics = normalize_lyrics(_text(data, "lyrics", MAX_LYRICS_CHARS * 2))
+        if len(lyrics) > MAX_LYRICS_CHARS:
+            raise ValueError(f"Qo'shiq matni {MAX_LYRICS_CHARS} belgidan oshmasin")
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 
@@ -223,6 +262,7 @@ def api_track_upload(request):
         album=album,
         genre=genre,
         duration_seconds=duration,
+        lyrics=lyrics,
         clip=clip,
         audio_size=size,
         audio_key="music/" + r2.new_key(filename).split("/", 1)[1],
@@ -298,7 +338,7 @@ def api_track_complete(request, uid):
 
 @csrf_exempt
 def api_track_detail(request, uid):
-    """GET — trek; PATCH (egasi) — title/artist/album/genre/clip_uid; DELETE (egasi)."""
+    """GET — trek (matni bilan); PATCH (egasi) — title/artist/album/genre/clip_uid/lyrics; DELETE (egasi)."""
     user, denied = _require_user(request)
     if denied:
         return denied
@@ -326,13 +366,18 @@ def api_track_detail(request, uid):
                 track.genre = genre
             if "clip_uid" in data:
                 track.clip = _own_clip(user, data.get("clip_uid"))
+            if "lyrics" in data:
+                lyrics = normalize_lyrics(_text(data, "lyrics", MAX_LYRICS_CHARS * 2))
+                if len(lyrics) > MAX_LYRICS_CHARS:
+                    raise ValueError(f"Qo'shiq matni {MAX_LYRICS_CHARS} belgidan oshmasin")
+                track.lyrics = lyrics
         except ValueError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
         track.save()
-        return JsonResponse({"track": track_data(request, track, user)})
+        return JsonResponse({"track": track_data(request, track, user, full=True)})
     if request.method != "GET":
         return _method_not_allowed(["GET", "PATCH", "DELETE"])
-    return JsonResponse({"track": track_data(request, track, user)})
+    return JsonResponse({"track": track_data(request, track, user, full=True)})
 
 
 def api_track_cover(request, uid):

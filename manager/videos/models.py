@@ -43,6 +43,8 @@ class AppUser(models.Model):
     # Profil rasmi Cloudflare R2'da: avatars/<user_id>/<uuid>.<ext>
     avatar_key = models.CharField(max_length=255, blank=True, default="")
     avatar_updated_at = models.DateTimeField(null=True, blank=True)
+    # Ilovada kategoriyalarni qo'shish/o'zgartirish huquqi (Django admin'dan yoqiladi).
+    is_admin = models.BooleanField("Ilova admini", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -594,6 +596,8 @@ class Track(models.Model):
     album = models.CharField(max_length=120, blank=True)
     genre = models.CharField(max_length=100, blank=True)
     duration_seconds = models.FloatField(null=True, blank=True)
+    # Qo'shiq matni: oddiy matn yoki vaqt belgili subtitr (LRC "[01:23.45] ..." yoki SRT).
+    lyrics = models.TextField("Qo'shiq matni", blank=True, default="")
     clip = models.ForeignKey(
         Video,
         verbose_name="Klip (video)",
