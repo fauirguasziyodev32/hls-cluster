@@ -20,7 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import mailer, r2, services, social_auth, telegram_bot
+from . import avatars, mailer, r2, services, social_auth, telegram_bot
 from .models import AppUser, AppUserToken, NotificationSettings, Video, VideoLike, WatchHistory
 
 logger = logging.getLogger(__name__)
@@ -59,9 +59,20 @@ def _require_user(request):
     return user, None
 
 
-def _profile_data(user):
+def _avatar_url(request, user_id, key, updated_at):
+    if not key:
+        return None
+    url = request.build_absolute_uri(reverse("mobile-user-avatar", kwargs={"user_id": user_id}))
+    # Rasm almashganda ilova keshidan eskisi chiqmasligi uchun.
+    return f"{url}?v={int(updated_at.timestamp())}" if updated_at else url
+
+
+def _profile_data(user, request=None):
     return {
         "user_id": str(user.pk),
+        "avatar_url": _avatar_url(request, user.pk, user.avatar_key, user.avatar_updated_at)
+        if request
+        else None,
         "first_name": user.first_name,
         "last_name": user.last_name,
         "email": user.email,
@@ -105,6 +116,9 @@ def _video_data(request, video, user):
         "owner": {
             "user_id": str(video.owner_id),
             "name": str(video.owner),
+            "avatar_url": _avatar_url(
+                request, video.owner_id, video.owner.avatar_key, video.owner.avatar_updated_at
+            ),
         }
         if video.owner_id
         else None,
@@ -140,7 +154,7 @@ def api_session(request):
         {
             "user_id": str(user.pk),
             "access_token": token,
-            "profile": _profile_data(user),
+            "profile": _profile_data(user, request),
         },
         status=201,
     )
@@ -196,11 +210,13 @@ def api_social_login(request):
             target.last_name = last
         target.save()
         token = None
+        picture = info.get("picture")
         if target.pk != user.pk:
             token = secrets.token_urlsafe(32)
             AppUserToken.objects.create(user=target, token_hash=AppUser.hash_token(token))
 
-    body = {"profile": _profile_data(target), "switched": token is not None}
+    avatars.import_from_url(target, picture)
+    body = {"profile": _profile_data(target, request), "switched": token is not None}
     if token:
         body["user_id"] = str(target.pk)
         body["access_token"] = token
@@ -213,7 +229,7 @@ def api_profile(request):
     if denied:
         return denied
     if request.method == "GET":
-        return JsonResponse({"profile": _profile_data(user)})
+        return JsonResponse({"profile": _profile_data(user, request)})
     if request.method != "PATCH":
         return _method_not_allowed(["GET", "PATCH"])
 
@@ -251,7 +267,7 @@ def api_profile(request):
         user.save()
     except IntegrityError:
         return JsonResponse({"error": "Bu email boshqa profilga biriktirilgan"}, status=409)
-    return JsonResponse({"profile": _profile_data(user)})
+    return JsonResponse({"profile": _profile_data(user, request)})
 
 
 @csrf_exempt
@@ -351,7 +367,7 @@ def api_email_verification_confirm(request):
             )
     except IntegrityError:
         return JsonResponse({"error": "Bu email boshqa profilga biriktirilgan"}, status=409)
-    return JsonResponse({"profile": _profile_data(user)})
+    return JsonResponse({"profile": _profile_data(user, request)})
 
 
 @csrf_exempt
@@ -676,3 +692,43 @@ def api_video_thumbnail(request, uid):
     if video.thumbnail:
         return FileResponse(video.thumbnail.open("rb"), content_type="image/jpeg")
     return JsonResponse({"error": "Thumbnail hali tayyor emas"}, status=404)
+
+
+@csrf_exempt
+def api_profile_avatar(request):
+    """POST multipart `avatar` — profil rasmini yuklash; DELETE — o'chirish."""
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if request.method == "DELETE":
+        avatars.remove(user)
+        return JsonResponse({"profile": _profile_data(user, request)})
+    if request.method != "POST":
+        return _method_not_allowed(["POST", "DELETE"])
+    upload = request.FILES.get("avatar")
+    if upload is None:
+        return JsonResponse({"error": "avatar faylini yuboring"}, status=400)
+    if upload.size > avatars.MAX_BYTES:
+        return JsonResponse({"error": "Rasm 5 MB dan katta bo'lmasin"}, status=413)
+    try:
+        avatars.save(user, upload.read())
+    except avatars.AvatarError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    except r2.R2Error as exc:
+        return JsonResponse({"error": str(exc)}, status=502)
+    return JsonResponse({"profile": _profile_data(user, request)})
+
+
+def api_user_avatar(request, user_id):
+    """Istalgan foydalanuvchi avatari: R2'dagi faylga qisqa muddatli havola bilan yo'naltiradi."""
+    _, denied = _require_user(request)
+    if denied:
+        return denied
+    owner = get_object_or_404(AppUser, pk=user_id)
+    if not owner.avatar_key:
+        return JsonResponse({"error": "Avatar yo'q"}, status=404)
+    if not r2.enabled():
+        return JsonResponse({"error": "R2 sozlanmagan"}, status=503)
+    response = redirect(r2.presign_get(owner.avatar_key, expires=3600))
+    response["Cache-Control"] = "private, max-age=3000"
+    return response

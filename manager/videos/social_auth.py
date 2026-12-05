@@ -62,6 +62,7 @@ def verify(provider, token):
             "email_verified": _verified(c.get("email_verified")),
             "first_name": c.get("given_name", ""),
             "last_name": c.get("family_name", ""),
+            "picture": c.get("picture", ""),
         }
     if provider == "apple":
         c = _decode(token, APPLE_JWKS, settings.APPLE_CLIENT_IDS, (APPLE_ISSUER,))
@@ -72,5 +73,6 @@ def verify(provider, token):
             "email_verified": _verified(c.get("email_verified")),
             "first_name": "",
             "last_name": "",
+            "picture": "",
         }
     raise SocialAuthError("provider google yoki apple bo'lishi kerak")

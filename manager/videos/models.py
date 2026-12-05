@@ -38,6 +38,9 @@ class AppUser(models.Model):
     email_verification_attempts = models.PositiveSmallIntegerField(default=0)
     google_sub = models.CharField(max_length=255, null=True, blank=True, unique=True)
     apple_sub = models.CharField(max_length=255, null=True, blank=True, unique=True)
+    # Profil rasmi Cloudflare R2'da: avatars/<user_id>/<uuid>.<ext>
+    avatar_key = models.CharField(max_length=255, blank=True, default="")
+    avatar_updated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

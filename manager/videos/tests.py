@@ -2044,3 +2044,51 @@ class PublicPagesTests(TestCase):
             self.assertEqual(resp.status_code, 200, url)
             self.assertContains(resp, text)
         self.assertContains(self.client.get("/privacy/"), "Limited Use")
+
+
+class AvatarTests(TestCase):
+    JPEG = b"\xff\xd8\xff\xe0" + b"0" * 100
+
+    def setUp(self):
+        data = self.client.post("/api/v2/session/").json()
+        self.h = {"HTTP_AUTHORIZATION": f"Bearer {data['access_token']}"}
+        self.user = AppUser.objects.get(pk=data["user_id"])
+
+    def _upload(self, content, name="a.jpg"):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return self.client.post(
+            "/api/v2/profile/avatar/", {"avatar": SimpleUploadedFile(name, content)}, **self.h
+        )
+
+    def test_upload_replace_and_serve(self):
+        with patch.object(r2, "enabled", return_value=True), patch.object(r2, "put_bytes") as put, patch.object(
+            r2, "delete"
+        ) as delete:
+            resp = self._upload(self.JPEG)
+            self.assertEqual(resp.status_code, 200)
+            first = AppUser.objects.get(pk=self.user.pk).avatar_key
+            self.assertTrue(first.startswith(f"avatars/{self.user.pk}/") and first.endswith(".jpg"))
+            self.assertIn("/avatar/?v=", resp.json()["profile"]["avatar_url"])
+            put.assert_called_once()
+            self._upload(self.JPEG)
+            delete.assert_called_once_with(first)
+        with patch.object(r2, "enabled", return_value=True), patch.object(
+            r2, "presign_get", return_value="https://r2.example/x"
+        ):
+            resp = self.client.get(f"/api/v2/users/{self.user.pk}/avatar/", **self.h)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "https://r2.example/x")
+
+    def test_rejects_non_image(self):
+        with patch.object(r2, "enabled", return_value=True), patch.object(r2, "put_bytes") as put:
+            resp = self._upload(b"<svg></svg>", "a.svg")
+        self.assertEqual(resp.status_code, 400)
+        put.assert_not_called()
+
+    def test_delete(self):
+        AppUser.objects.filter(pk=self.user.pk).update(avatar_key="avatars/x/y.jpg")
+        with patch.object(r2, "delete") as delete:
+            resp = self.client.delete("/api/v2/profile/avatar/", **self.h)
+        self.assertIsNone(resp.json()["profile"]["avatar_url"])
+        delete.assert_called_once_with("avatars/x/y.jpg")
