@@ -2498,6 +2498,24 @@ class CategoryApiTests(CatalogTestBase):
         self.assertTrue(self.client.get("/api/v2/profile/", **self.h).json()["profile"]["is_admin"])
 
 
+class DirectMediaTests(CatalogTestBase):
+    @patch("videos.r2.enabled", return_value=True)
+    @patch("videos.r2.presign_get", side_effect=lambda key, expires=0: f"https://r2/{key}")
+    def test_feed_has_direct_thumbnail_and_gzip(self, *_):
+        self.other.avatar_key = "avatars/o.jpg"
+        self.other.save(update_fields=["avatar_key"])
+        self._video(self.other, "bir", thumbnail_key="thumbs/bir.jpg")
+        resp = self.client.get("/api/v2/feed/?kind=all", HTTP_ACCEPT_ENCODING="gzip", **self.h)
+        self.assertEqual(resp["Content-Encoding"], "gzip")
+        import gzip
+        import json as _json
+
+        item = _json.loads(gzip.decompress(resp.content))["results"][0]
+        self.assertEqual(item["thumbnail_direct_url"], "https://r2/thumbs/bir.jpg")
+        self.assertEqual(item["owner"]["avatar_direct_url"], "https://r2/avatars/o.jpg")
+        self.assertIn("/thumbnail", item["thumbnail_url"])  # barqaror kalit saqlanadi
+
+
 class PlaylistApiTests(CatalogTestBase):
     def test_create_add_list_and_home(self):
         v1 = self._video(self.me, "one", duration_seconds=60)

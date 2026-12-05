@@ -68,6 +68,20 @@ def _require_user(request):
     return user, None
 
 
+# Ilova rasmni to'g'ridan-to'g'ri R2'dan oladi (serverdan o'tmasdan) — Bosh ekran tezroq.
+# Havola muddatli; ilova keshda barqaror `*_url` kaliti bilan saqlaydi.
+DIRECT_MEDIA_EXPIRES = 6 * 3600
+
+
+def _direct_url(key):
+    if not key or not r2.enabled():
+        return None
+    try:
+        return r2.presign_get(key, expires=DIRECT_MEDIA_EXPIRES)
+    except Exception:  # noqa: BLE001 — bo'lmasa ilova eski yo'l bilan oladi
+        return None
+
+
 def _avatar_url(request, user_id, key, updated_at):
     if not key:
         return None
@@ -117,6 +131,7 @@ def _video_data(request, video, user):
         )
         if video.thumbnail or video.thumbnail_key
         else None,
+        "thumbnail_direct_url": _direct_url(video.thumbnail_key),
         "watch_url": request.build_absolute_uri(reverse("watch", args=[video.uid]))
         if video.status == "ready" and video.moderation == "approved"
         else None,
@@ -129,6 +144,7 @@ def _video_data(request, video, user):
             "avatar_url": _avatar_url(
                 request, video.owner_id, video.owner.avatar_key, video.owner.avatar_updated_at
             ),
+            "avatar_direct_url": _direct_url(video.owner.avatar_key),
         }
         if video.owner_id
         else None,
