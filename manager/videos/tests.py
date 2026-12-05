@@ -5,7 +5,7 @@ from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from videos import cronjob_service, pa, pa_provisioner, r2, services, social_auth, temp_mail
@@ -2752,3 +2752,47 @@ class KinoImportTests(TestCase):
                     raise RuntimeError("uzildi")
         abort.assert_called_once()
         complete2.assert_not_called()
+
+
+@override_settings(TG_API_ID="12345", TG_API_HASH="h" * 32, TELEGRAM_BOT_TOKEN="1:x")
+class KinoMtprotoTests(TransactionTestCase):
+    """Katta fayl yo'li: async ichida ORM chaqirilmasligi (SynchronousOnlyOperation)."""
+
+    def test_download_mtproto_saves_session_and_streams(self):
+        from videos import kino_import
+        from videos.models import NotificationSettings
+
+        class FakeSession:
+            def save(self):
+                return "SESSION-1"
+
+        class FakeClient:
+            def __init__(self, *a, **k):
+                self.session = FakeSession()
+
+            async def start(self, bot_token=None):
+                return self
+
+            async def get_messages(self, peer, ids=None):
+                return MagicMock(media="MEDIA")
+
+            async def iter_download(self, media, request_size=0):
+                for _ in range(3):
+                    yield b"x" * 10
+
+            async def disconnect(self):
+                pass
+
+        written, seen = [], []
+        writer = MagicMock(write=lambda c: written.append(c))
+        imp = MagicMock(message_id=5)
+
+        def progress(done):  # haqiqiy progress kabi bazaga murojaat qiladi
+            NotificationSettings.load()
+            seen.append(done)
+
+        with patch("telethon.TelegramClient", FakeClient):
+            size = kino_import._download_mtproto(imp, writer, progress)
+        self.assertEqual(size, 30)
+        self.assertEqual(seen, [10, 20, 30])
+        self.assertEqual(NotificationSettings.load().mtproto_session, "SESSION-1")

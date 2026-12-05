@@ -475,16 +475,25 @@ def _download_bot_api(imp, writer, progress):
 
 
 def _download_mtproto(imp, writer, progress):
-    return asyncio.run(_mtproto(imp, writer, progress))
+    # Django ORM async kontekstda ishlamaydi: bazaga oid hamma narsa shu yerda (sync)
+    # yoki asyncio.to_thread orqali bajariladi.
+    cfg = NotificationSettings.load()
+
+    def save_session(value):
+        if value and value != cfg.mtproto_session:
+            # Bot har safar qayta login qilsa Telegram cheklov qo'yadi — sessiyani saqlaymiz.
+            NotificationSettings.objects.filter(pk=cfg.pk).update(mtproto_session=value)
+            cfg.mtproto_session = value
+
+    return asyncio.run(_mtproto(imp, writer, progress, cfg.mtproto_session, save_session))
 
 
-async def _mtproto(imp, writer, progress):
+async def _mtproto(imp, writer, progress, session, save_session):
     from telethon import TelegramClient
     from telethon.sessions import StringSession
 
-    cfg = NotificationSettings.load()
     client = TelegramClient(
-        StringSession(cfg.mtproto_session or None),
+        StringSession(session or None),
         int(settings.TG_API_ID),
         settings.TG_API_HASH,
         connection_retries=5,
@@ -492,12 +501,7 @@ async def _mtproto(imp, writer, progress):
     )
     await client.start(bot_token=settings.TELEGRAM_BOT_TOKEN)
     try:
-        saved = client.session.save()
-        if saved != cfg.mtproto_session:
-            # Bot har safar qayta login qilsa Telegram cheklov qo'yadi — sessiyani saqlaymiz.
-            await asyncio.to_thread(
-                NotificationSettings.objects.filter(pk=cfg.pk).update, mtproto_session=saved
-            )
+        await asyncio.to_thread(save_session, client.session.save())
         # Botning shaxsiy chatidagi xabar: Bot API message_id = MTProto id (peer shart emas).
         message = await client.get_messages(None, ids=imp.message_id)
         if message is None or not message.media:
