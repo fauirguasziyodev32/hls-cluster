@@ -12,74 +12,35 @@ from pathlib import Path
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
-from . import cronjob_service, pa, pa_provisioner, r2
+from . import cronjob_service, media, pa, pa_provisioner, r2
 from .models import Account, CronJobAccount, Segment, Video
 
 
-class ProcessError(Exception):
-    pass
+ProcessError = media.ProcessError
 
 
 def workdir(video):
     return Path(settings.HLS_WORK_DIR) / video.uid
 
 
-# Brauzerlar (hls.js) MPEG-TS ichida shularni o'ynata oladi; qolgani qayta kodlanadi.
-VIDEO_OK = {"h264"}
-PIX_OK = {"yuv420p", "yuvj420p"}
-AUDIO_OK = {"aac", "mp3"}
+# ffmpeg qoidalari videos.media'da (worker ham ishlatadi); bu yerda — sozlamalar bilan o'ramlar.
+VIDEO_OK, PIX_OK, AUDIO_OK = media.VIDEO_OK, media.PIX_OK, media.AUDIO_OK
+_rotation = media._rotation
 
 
 def probe(src):
-    """ffprobe bilan birinchi video va audio oqim ma'lumotini qaytaradi."""
-    cmd = [settings.FFPROBE_BIN, "-v", "error", "-show_streams", "-of", "json", src]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ProcessError(f"ffprobe faylni o'qiy olmadi:\n{result.stderr[-1000:]}")
-    streams = json.loads(result.stdout or "{}").get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
-    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-    if not video:
-        raise ProcessError("Faylda video oqim topilmadi")
-    return video, audio
+    return media.probe(src, settings.FFPROBE_BIN)
 
 
 def media_details(src):
-    """Video davomiyligi va Shorts tasnifi uchun o'lchamlarini tekshiradi."""
-    command = [
-        settings.FFPROBE_BIN,
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        # Telefon videolari ko'pincha 1920x1080 + "90° burish" belgisi bilan saqlanadi:
-        # belgini ham so'ramasak, tik video gorizontal bo'lib ko'rinadi.
-        "stream=width,height,duration:stream_side_data=rotation:stream_tags=rotate:format=duration",
-        "-of",
-        "json",
-        src,
-    ]
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ProcessError(f"ffprobe video ma'lumotlarini o'qiy olmadi:\n{result.stderr[-1000:]}")
-    try:
-        data = json.loads(result.stdout or "{}")
-        stream = data["streams"][0]
-        duration_value = data.get("format", {}).get("duration") or stream.get("duration")
-        duration = float(duration_value)
-        width, height = int(stream["width"]), int(stream["height"])
-    except (IndexError, KeyError, TypeError, ValueError) as exc:
-        raise ProcessError("Video davomiyligi yoki o'lchamlarini aniqlab bo'lmadi") from exc
-    if duration <= 0 or width <= 0 or height <= 0:
-        raise ProcessError("Video davomiyligi yoki o'lchamlari yaroqsiz")
-    rotation = _rotation(stream)
-    if rotation in {90, 270}:
-        width, height = height, width
-    return duration, height > width
+    return media.media_details(src, settings.FFPROBE_BIN)
+
+
+def codec_args(src, seconds, force=False):
+    return media.codec_args(src, seconds, force=force, ffprobe=settings.FFPROBE_BIN)
 
 
 # Avtomatik Shorts: tik va shu uzunlikkacha. Yuklovchi o'zi "Shorts" desa — kattaroq chegara.
@@ -95,58 +56,6 @@ def classify_short(video, duration, portrait):
     if preference is True:
         return duration <= SHORTS_MANUAL_MAX_SECONDS
     return portrait and duration <= SHORTS_AUTO_MAX_SECONDS
-
-
-def _rotation(stream):
-    """Telefon videolaridagi burilish belgisi (gradus). Nusxalashda u yo'qoladi."""
-    for side in stream.get("side_data_list", []):
-        if "rotation" in side:
-            return int(float(side["rotation"])) % 360
-    return int(float(stream.get("tags", {}).get("rotate", 0) or 0)) % 360
-
-
-def codec_args(src, seconds, force=False):
-    """Har bir oqim uchun alohida qaror: mos bo'lsa nusxalaydi, bo'lmasa qayta kodlaydi.
-
-    (ffmpeg argumentlari, tushuntirish matni) qaytaradi.
-    """
-    video, audio = probe(src)
-    reasons = []
-
-    why_video = None
-    if force:
-        why_video = "transcode belgilangan"
-    elif video.get("codec_name") not in VIDEO_OK:
-        why_video = f"video kodek {video.get('codec_name')}"
-    elif video.get("pix_fmt") not in PIX_OK:
-        why_video = f"piksel formati {video.get('pix_fmt')}"
-    elif _rotation(video):
-        why_video = f"video {_rotation(video)} gradusga burilgan"
-
-    if why_video:
-        reasons.append(why_video)
-        args = [
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-force_key_frames", f"expr:gte(t,n_forced*{seconds})",
-        ]
-    else:
-        args = ["-c:v", "copy"]
-
-    if audio:
-        why_audio = None
-        if force:
-            why_audio = "" if why_video else "transcode belgilangan"
-        elif audio.get("codec_name") not in AUDIO_OK:
-            why_audio = f"audio kodek {audio.get('codec_name')}"
-        if why_audio is not None:
-            if why_audio:
-                reasons.append(why_audio)
-            args += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
-        else:
-            args += ["-c:a", "copy"]
-
-    note = f"Qayta kodlandi: {', '.join(reasons)}" if reasons else ""
-    return args, note
 
 
 def resolve_source(video):
@@ -196,32 +105,12 @@ def split(video):
 
 def _ffmpeg_segments(video, src, out, seconds, codec):
     """ffmpeg'ni ishga tushirib, [out] ga .ts fayllar yozadi; saqlanmagan Segment'lar ro'yxatini qaytaradi."""
-    cmd = [
-        settings.FFMPEG_BIN, "-y", "-loglevel", "error", "-i", src,
-        "-map", "0:v:0", "-map", "0:a:0?", *codec,
-        "-f", "hls", "-hls_time", str(seconds), "-hls_playlist_type", "vod",
-        "-hls_segment_filename", str(out / "seg_%05d.ts"), str(out / "local.m3u8"),
+    return [
+        Segment(video=video, index=i, filename=name, duration=duration, size=size)
+        for i, (name, duration, size) in enumerate(
+            media.run_segments(src, out, seconds, codec, ffmpeg=settings.FFMPEG_BIN)
+        )
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ProcessError(f"ffmpeg xatosi:\n{result.stderr[-2000:]}")
-
-    segments, duration = [], None
-    for line in (out / "local.m3u8").read_text().splitlines():
-        line = line.strip()
-        if line.startswith("#EXTINF:"):
-            duration = float(line[8:].split(",")[0])
-        elif line and not line.startswith("#") and duration is not None:
-            segments.append(
-                Segment(
-                    video=video, index=len(segments), filename=line,
-                    duration=duration, size=(out / line).stat().st_size,
-                )
-            )
-            duration = None
-    if not segments:
-        raise ProcessError("ffmpeg hech qanday segment chiqarmadi")
-    return segments
 
 
 def resplit_keeping_progress(video):
@@ -256,34 +145,9 @@ def generate_thumbnail(video, source=None, seek=None):
     """
     out = workdir(video)
     out.mkdir(parents=True, exist_ok=True)
-    thumbnail_path = out / "thumbnail.jpg"
-    result = subprocess.run(
-        [
-            settings.FFMPEG_BIN,
-            "-y",
-            "-loglevel",
-            "error",
-            "-i",
-            source or resolve_source(video),
-            # -ss kirishdan keyin: oldin qo'yilsa ffmpeg 8 mjpeg rang diapazoni xatosini beradi.
-            *(["-ss", f"{seek:.2f}"] if seek else []),
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
-            "-q:v",
-            "3",
-            str(thumbnail_path),
-        ],
-        capture_output=True,
-        text=True,
+    content = media.make_thumbnail(
+        source or resolve_source(video), out / "thumbnail.jpg", seek=seek, ffmpeg=settings.FFMPEG_BIN
     )
-    if result.returncode != 0 or not thumbnail_path.is_file():
-        raise ProcessError(f"Thumbnail yaratilmadi:\n{result.stderr[-1000:]}")
-
-    content = thumbnail_path.read_bytes()
-    if not content:
-        raise ProcessError("Thumbnail fayli bo'sh chiqdi")
     if r2.enabled():
         key = f"thumbnails/{video.uid}.jpg"
         r2.put_bytes(key, content, "image/jpeg")
@@ -475,11 +339,17 @@ def build_playlist(video):
     return "\n".join(lines) + "\n"
 
 
-def upload(video):
+def upload(video, read=None):
+    """Yuklanmagan segmentlarni nodelarga yuboradi. [read] berilsa — segment baytlarini
+    shu funksiya beradi (worker rejimida R2'dan), aks holda lokal ishchi papkadan o'qiladi."""
     out = workdir(video)
     for seg in video.segments.filter(uploaded=False).select_related("account"):
-        with open(out / seg.filename, "rb") as f:
-            pa.upload_file(seg.account, f"{seg.account.storage_dir(video.uid)}/{seg.filename}", f)
+        remote = f"{seg.account.storage_dir(video.uid)}/{seg.filename}"
+        if read is not None:
+            pa.upload_file(seg.account, remote, read(seg))
+        else:
+            with open(out / seg.filename, "rb") as f:
+                pa.upload_file(seg.account, remote, f)
         Segment.objects.filter(pk=seg.pk).update(uploaded=True)
 
     # Playlist har bir ishtirok etgan nodega qo'yiladi: istalgan node /watch/<uid> ni ko'rsata oladi.
@@ -558,11 +428,20 @@ _running_lock = threading.Lock()
 
 def is_running(video_id):
     with _running_lock:
-        return video_id in _running
+        if video_id in _running or f"dist:{video_id}" in _running:
+            return True
+    return workers_mode() and Video.objects.filter(
+        pk=video_id, worker_stage__in=["queued", "claimed"]
+    ).exists()
 
 
 def process_in_background(video_id):
-    """Videoni fonda ishlaydi. Shu jarayonda allaqachon ishlanayotgan bo'lsa, False qaytaradi."""
+    """Videoni fonda ishlaydi. Shu jarayonda allaqachon ishlanayotgan bo'lsa, False qaytaradi.
+
+    PROCESSING_MODE=workers bo'lsa va manba R2'da bo'lsa, video tashqi worker'lar navbatiga
+    qo'yiladi (ffmpeg bu serverda ishlamaydi)."""
+    if workers_mode() and Video.objects.filter(pk=video_id).exclude(source_key="").exists():
+        return enqueue(video_id)
     with _running_lock:
         if video_id in _running:
             return False
@@ -585,6 +464,8 @@ _orphans_checked = False
 
 def resume_orphaned():
     """Bazada "processing", lekin shu jarayonda ishlamayotgan videolarni qayta boshlaydi."""
+    if workers_mode():
+        return _resume_orphaned_workers()
     started = []
     # Eski xato tufayli ishlov paytida status "new" bo'lib qolgan, lekin segmentlari bor videolar ham.
     orphans = Video.objects.filter(Q(status="processing") | Q(status="new", segments__isnull=False)).distinct()
@@ -752,3 +633,211 @@ def remove_from_nodes(video):
     video.segments.all().delete()
     video.playlist, video.status = "", "new"
     video.save(update_fields=["playlist", "status"])
+
+
+# --- Tashqi worker'lar (PROCESSING_MODE=workers) ---
+# Bosh server ffmpeg ishlatmaydi: video navbatga qo'yiladi, worker uni oladi (claim), R2'dan
+# o'qib segmentlarga bo'ladi, segmentlarni R2'dagi work/<uid>/ ga yuklaydi va natijani
+# aytadi (done). So'ng bosh server segmentlarni R2'dan PythonAnywhere nodelariga tarqatadi.
+# Worker o'lsa yoki uxlasa, lease muddati o'tgach video boshqa worker'ga beriladi.
+WORKER_MAX_ATTEMPTS = 3
+
+
+def workers_mode():
+    return getattr(settings, "PROCESSING_MODE", "local") == "workers"
+
+
+def work_key(video, filename):
+    return f"work/{video.uid}/{filename}"
+
+
+def enqueue(video_id):
+    """Videoni worker navbatiga qo'yadi. Segmentlari allaqachon R2'da (tarqatish xato bergan)
+    bo'lsa — qayta kodlamasdan tarqatishni davom ettiradi."""
+    with transaction.atomic():
+        video = Video.objects.select_for_update().get(pk=video_id)
+        if video.worker_stage in ("queued", "claimed"):
+            return False
+        if video.worker_stage == "distributing" and video.segments.exists():
+            video.status, video.log = "processing", "Nodelarga tarqatish davom ettirilmoqda"
+            video.save(update_fields=["status", "log"])
+            transaction.on_commit(lambda: distribute_in_background(video_id))
+            return True
+        video.status = "processing"
+        video.worker_stage = "queued"
+        video.worker = None
+        video.lease_until = None
+        video.worker_attempts = 0
+        video.log = "Worker kutilmoqda"
+        video.save(update_fields=["status", "worker_stage", "worker", "lease_until", "worker_attempts", "log"])
+    return True
+
+
+def claim_job(worker):
+    """Navbatdagi (yoki lease muddati o'tib ketgan) videoni shu worker'ga beradi."""
+    now = timezone.now()
+    lease = timedelta(seconds=settings.WORKER_LEASE_SECONDS)
+    with transaction.atomic():
+        candidates = (
+            Video.objects.select_for_update(skip_locked=True)
+            .filter(status="processing")
+            .filter(Q(worker_stage="queued") | Q(worker_stage="claimed", lease_until__lt=now))
+            .order_by("id")
+        )
+        for video in candidates[:5]:
+            if video.worker_stage == "claimed":
+                # Oldingi worker javob bermay qoldi — bu ham bir urinish.
+                video.worker_attempts += 1
+                if video.worker_attempts >= WORKER_MAX_ATTEMPTS:
+                    _worker_give_up(video, "Worker'lar videoni bir necha marta tugata olmadi (javob yo'q).")
+                    continue
+            video.worker_stage = "claimed"
+            video.worker = worker
+            video.lease_until = now + lease
+            video.log = f"Worker «{worker.name}» ishlamoqda"
+            video.save(update_fields=["worker_stage", "worker", "lease_until", "worker_attempts", "log"])
+            return video
+    return None
+
+
+def extend_lease(video, progress=""):
+    video.lease_until = timezone.now() + timedelta(seconds=settings.WORKER_LEASE_SECONDS)
+    fields = ["lease_until"]
+    if progress:
+        video.log = f"Worker «{video.worker.name}»: {progress}"[:2000]
+        fields.append("log")
+    video.save(update_fields=fields)
+
+
+def _worker_give_up(video, message):
+    video.status, video.log = "error", message
+    video.worker_stage, video.worker, video.lease_until = "", None, None
+    video.save(update_fields=["status", "log", "worker_stage", "worker", "lease_until", "worker_attempts"])
+    transaction.on_commit(lambda: _notify_admins(video))
+
+
+def worker_failed(video, worker, error, permanent=False):
+    """Worker xato berdi: vaqtinchalik bo'lsa — qayta navbat, aks holda video xato holatiga o'tadi."""
+    Worker = type(worker)
+    Worker.objects.filter(pk=worker.pk).update(jobs_failed=F("jobs_failed") + 1)
+    with transaction.atomic():
+        video.worker_attempts += 1
+        if permanent or video.worker_attempts >= WORKER_MAX_ATTEMPTS:
+            _worker_give_up(video, str(error)[:4000])
+            return
+        video.worker_stage, video.worker, video.lease_until = "queued", None, None
+        video.log = f"Worker «{worker.name}» xatosi, qayta navbatda: {error}"[:2000]
+        video.save(update_fields=["worker_stage", "worker", "lease_until", "worker_attempts", "log"])
+
+
+def worker_finished(video, worker, result):
+    """Worker segmentlarni R2'ga yukladi: Segment yozuvlari yaratiladi va tarqatish boshlanadi.
+
+    result: {duration, portrait, note, thumbnail, segments: [(fayl, davomiylik, hajm), ...]}
+    """
+    fresh = result["segments"]
+    existing = list(video.segments.order_by("index"))
+    same = len(existing) == len(fresh) and all(
+        old.filename == name and abs(old.duration - duration) <= 0.01
+        for old, (name, duration, _size) in zip(existing, fresh)
+    )
+    if same:
+        # Oldingi urinishda yuklanganlar qayta yuklanmaydi.
+        for old, (_name, _duration, size) in zip(existing, fresh):
+            if not old.uploaded and old.size != size:
+                Segment.objects.filter(pk=old.pk).update(size=size)
+    else:
+        if existing:
+            remove_from_nodes(video)
+        Segment.objects.bulk_create(
+            Segment(video=video, index=i, filename=name, duration=duration, size=size)
+            for i, (name, duration, size) in enumerate(fresh)
+        )
+
+    video.duration_seconds = result["duration"]
+    video.is_short = classify_short(video, result["duration"], result["portrait"])
+    if result.get("thumbnail"):
+        video.thumbnail_key = f"thumbnails/{video.uid}.jpg"
+    video.status = "processing"
+    video.worker_stage = "distributing"
+    video.lease_until = None
+    video.log = result.get("note") or ""
+    video.save(
+        update_fields=[
+            "duration_seconds", "is_short", "thumbnail_key", "status", "worker_stage", "lease_until", "log",
+        ]
+    )
+    type(worker).objects.filter(pk=worker.pk).update(jobs_done=F("jobs_done") + 1)
+    transaction.on_commit(lambda: distribute_in_background(video.pk))
+
+
+def _read_work_file(video):
+    def read(seg):
+        return r2.get_bytes(work_key(video, seg.filename))
+
+    return read
+
+
+def _delete_work_files(video):
+    for name in video.segments.values_list("filename", flat=True):
+        try:
+            r2.delete(work_key(video, name))
+        except r2.R2Error:
+            traceback.print_exc()
+
+
+def distribute(video_id):
+    """Worker tayyorlagan segmentlarni R2'dan PythonAnywhere nodelariga yuklaydi."""
+    video = Video.objects.get(pk=video_id)
+    try:
+        allocate(video)
+        upload(video, read=_read_work_file(video))
+        _delete_work_files(video)
+        if settings.DELETE_SOURCE_AFTER_UPLOAD:
+            delete_uploaded_source(video)
+        video.status, video.worker_stage, video.worker = "ready", "", None
+    except (ProcessError, pa.PAError, r2.R2Error) as exc:
+        # worker_stage "distributing" qoladi: qayta urinishda qayta kodlanmaydi.
+        video.status, video.log = "error", str(exc)
+    except Exception:
+        video.status, video.log = "error", traceback.format_exc()
+    video.save(update_fields=["status", "log", "worker_stage", "worker"])
+    _notify_admins(video)
+    return video
+
+
+def distribute_in_background(video_id):
+    key = f"dist:{video_id}"
+    with _running_lock:
+        if key in _running:
+            return False
+        _running.add(key)
+
+    def run():
+        try:
+            distribute(video_id)
+        finally:
+            with _running_lock:
+                _running.discard(key)
+            close_old_connections()
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
+def _resume_orphaned_workers():
+    """Qayta ishga tushganda: tarqatish yarim qolganlarni davom ettiradi, eski (lokal) jarayonda
+    qolib ketganlarni worker navbatiga qo'yadi. Navbatdagi/worker'dagi videolarga tegilmaydi."""
+    started = []
+    for pk in Video.objects.filter(status="processing", worker_stage="distributing").values_list("pk", flat=True):
+        if distribute_in_background(pk):
+            started.append(pk)
+    legacy = (
+        Video.objects.filter(Q(status="processing", worker_stage="") | Q(status="new", segments__isnull=False))
+        .exclude(source_key="")
+        .distinct()
+    )
+    for pk in legacy.values_list("pk", flat=True):
+        if enqueue(pk):
+            started.append(pk)
+    return started

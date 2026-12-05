@@ -87,6 +87,17 @@ def put_bytes(key, content, content_type):
         raise R2Error(f"R2'ga yuklab bo'lmadi: {resp.status_code}")
 
 
+def get_bytes(key, timeout=120):
+    """R2'dagi (kichik/o'rtacha) faylni to'liq o'qiydi — masalan, worker yuklagan segment."""
+    try:
+        resp = requests.get(_presign("GET", key, 600), timeout=timeout)
+    except requests.RequestException as exc:
+        raise R2Error(f"R2'dan o'qib bo'lmadi ({key}): {exc}") from exc
+    if resp.status_code != 200:
+        raise R2Error(f"R2'dan o'qib bo'lmadi ({key}): {resp.status_code}")
+    return resp.content
+
+
 def exists(key):
     resp = requests.head(_presign("HEAD", key, 300), timeout=30)
     if resp.status_code == 200:

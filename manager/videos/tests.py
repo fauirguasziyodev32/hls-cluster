@@ -2144,3 +2144,153 @@ class FollowTests(TestCase):
         self.assertEqual([v["title"] for v in one["results"]], ["a-old"])
         bad = self.client.get("/api/v2/feed/?kind=all&owner=nope", **self.h)
         self.assertEqual(bad.status_code, 400)
+
+
+@override_settings(PROCESSING_MODE="workers", WORKER_LEASE_SECONDS=600, DELETE_SOURCE_AFTER_UPLOAD=True)
+class WorkerQueueTests(TestCase):
+    def setUp(self):
+        from videos.models import Worker
+
+        self.worker, token = Worker.create_with_token("ali")
+        self.h = {"HTTP_AUTHORIZATION": f"Worker {token}"}
+        self.other, other_token = Worker.create_with_token("vali")
+        self.h_other = {"HTTP_AUTHORIZATION": f"Worker {other_token}"}
+        self.video = Video.objects.create(title="Kino", source_key="sources/kino.mp4")
+        self.account = Account.objects.create(username="nodeone", api_token="tok", quota_mb=100)
+
+    def post(self, path, payload=None, headers=None):
+        return self.client.post(
+            f"/api/worker/{path}", json.dumps(payload or {}), content_type="application/json", **(headers or self.h)
+        )
+
+    def _claim(self, headers=None):
+        with patch.object(r2, "presign_get", return_value="https://r2/src"):
+            return self.post("claim/", headers=headers)
+
+    def _result(self, n=2):
+        return {
+            "duration": 15.5,
+            "portrait": False,
+            "note": "",
+            "thumbnail": True,
+            "segments": [{"filename": f"seg_{i:05d}.ts", "duration": 10.0 if i < n - 1 else 5.5, "size": 1000} for i in range(n)],
+        }
+
+    def test_requires_valid_token(self):
+        resp = self.post("claim/", headers={"HTTP_AUTHORIZATION": "Worker nope"})
+        self.assertEqual(resp.status_code, 401)
+
+    def test_process_enqueues_instead_of_running_ffmpeg(self):
+        with patch("videos.services.threading.Thread") as thread:
+            self.assertTrue(services.process_in_background(self.video.pk))
+        thread.assert_not_called()
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.status, self.video.worker_stage), ("processing", "queued"))
+        self.assertTrue(services.is_running(self.video.pk))
+        self.assertFalse(services.process_in_background(self.video.pk))  # ikki marta navbatga qo'yilmaydi
+
+    def test_claim_gives_job_once_and_hides_secrets(self):
+        services.enqueue(self.video.pk)
+        job = self._claim().json()["job"]
+        self.assertEqual(job["uid"], self.video.uid)
+        self.assertEqual(job["source_url"], "https://r2/src")
+        self.assertTrue(job["need_thumbnail"])
+        self.assertNotIn("api_token", json.dumps(job))
+        self.assertIsNone(self._claim(self.h_other).json()["job"])  # boshqa worker'ga berilmaydi
+
+    def test_expired_lease_goes_to_another_worker(self):
+        services.enqueue(self.video.pk)
+        self._claim()
+        Video.objects.filter(pk=self.video.pk).update(lease_until=timezone.now() - timedelta(seconds=1))
+        job = self._claim(self.h_other).json()["job"]
+        self.assertEqual(job["uid"], self.video.uid)
+        # Eski worker endi bu ishga yozolmaydi.
+        resp = self.post(f"jobs/{self.video.uid}/heartbeat/", {"progress": "x"})
+        self.assertEqual(resp.status_code, 409)
+        self.assertTrue(resp.json()["cancel"])
+
+    def test_urls_only_for_valid_names(self):
+        services.enqueue(self.video.pk)
+        self._claim()
+        with patch.object(r2, "presign_put", side_effect=lambda key: f"https://r2/put/{key}"):
+            ok = self.post(f"jobs/{self.video.uid}/urls/", {"files": ["seg_00000.ts", "thumbnail.jpg"]})
+            bad = self.post(f"jobs/{self.video.uid}/urls/", {"files": ["../../etc/passwd"]})
+        urls = ok.json()["urls"]
+        self.assertEqual(urls["seg_00000.ts"], f"https://r2/put/work/{self.video.uid}/seg_00000.ts")
+        self.assertEqual(urls["thumbnail.jpg"], f"https://r2/put/thumbnails/{self.video.uid}.jpg")
+        self.assertEqual(bad.status_code, 400)
+
+    def test_done_then_distribute_to_nodes(self):
+        services.enqueue(self.video.pk)
+        self._claim()
+        with patch("videos.services.distribute_in_background") as dist, self.captureOnCommitCallbacks(execute=True):
+            resp = self.post(f"jobs/{self.video.uid}/done/", self._result())
+        self.assertEqual(resp.status_code, 200)
+        dist.assert_called_once_with(self.video.pk)
+        self.video.refresh_from_db()
+        self.assertEqual(self.video.worker_stage, "distributing")
+        self.assertEqual(self.video.segments.count(), 2)
+        self.assertEqual(self.video.thumbnail_key, f"thumbnails/{self.video.uid}.jpg")
+        self.assertAlmostEqual(self.video.duration_seconds, 15.5)
+
+        with patch.object(r2, "get_bytes", return_value=b"ts") as get, patch.object(pa, "upload_file") as up, patch.object(
+            r2, "delete"
+        ) as delete, patch.object(r2, "enabled", return_value=True), patch("videos.services._notify_admins"):
+            services.distribute(self.video.pk)
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.status, self.video.worker_stage), ("ready", ""))
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(up.call_count, 3)  # 2 segment + index.m3u8
+        deleted = {c.args[0] for c in delete.call_args_list}
+        self.assertIn(f"work/{self.video.uid}/seg_00000.ts", deleted)
+        self.assertIn("sources/kino.mp4", deleted)
+        self.assertIn("nodeone", self.video.playlist)
+
+    def test_distribution_error_resumes_without_reencoding(self):
+        services.enqueue(self.video.pk)
+        self._claim()
+        with patch("videos.services.distribute_in_background"):
+            self.post(f"jobs/{self.video.uid}/done/", self._result())
+        with patch.object(r2, "get_bytes", side_effect=r2.R2Error("tarmoq")), patch("videos.services._notify_admins"):
+            services.distribute(self.video.pk)
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.status, self.video.worker_stage), ("error", "distributing"))
+        with patch("videos.services.distribute_in_background") as dist, self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(services.process_in_background(self.video.pk))
+        self.video.refresh_from_db()
+        # Navbatga qaytmaydi — tarqatish davom etadi.
+        self.assertEqual(self.video.worker_stage, "distributing")
+        dist.assert_called_once_with(self.video.pk)
+
+    def test_fail_requeues_then_gives_up(self):
+        services.enqueue(self.video.pk)
+        for attempt in range(services.WORKER_MAX_ATTEMPTS):
+            self._claim()
+            with patch("videos.services._notify_admins"):
+                self.post(f"jobs/{self.video.uid}/fail/", {"error": "ffmpeg yiqildi"})
+            self.video.refresh_from_db()
+        self.assertEqual(self.video.status, "error")
+        self.assertIn("ffmpeg yiqildi", self.video.log)
+        self.worker.refresh_from_db()
+        self.assertEqual(self.worker.jobs_failed, services.WORKER_MAX_ATTEMPTS)
+
+    def test_bad_result_rejected(self):
+        services.enqueue(self.video.pk)
+        self._claim()
+        result = self._result()
+        result["segments"][1]["filename"] = "seg_00007.ts"
+        resp = self.post(f"jobs/{self.video.uid}/done/", result)
+        self.assertEqual(resp.status_code, 400)
+
+    @override_settings(PROCESSING_MODE="local")
+    def test_disabled_in_local_mode(self):
+        self.assertEqual(self.post("claim/").status_code, 503)
+
+    def test_restart_resumes_distribution_and_requeues_legacy(self):
+        legacy = Video.objects.create(title="eski", source_key="sources/eski.mp4", status="processing")
+        Video.objects.filter(pk=self.video.pk).update(status="processing", worker_stage="distributing")
+        with patch("videos.services.distribute_in_background", return_value=True) as dist:
+            services.resume_orphaned()
+        dist.assert_called_once_with(self.video.pk)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.worker_stage, "queued")

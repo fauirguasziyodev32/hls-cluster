@@ -107,6 +107,11 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # --- HLS cluster ---
 # 0 bo'lsa, bu serverda video bo'lish/yuklash o'chiriladi (masalan, Render'da faqat ko'rish uchun).
 PROCESSING_ENABLED = os.environ.get("PROCESSING_ENABLED", "1") == "1"
+# local — ffmpeg shu serverda; workers — tashqi worker'lar (worker/worker.py) ishlaydi,
+# bu server faqat navbatni boshqaradi va tayyor segmentlarni nodelarga tarqatadi.
+PROCESSING_MODE = os.environ.get("PROCESSING_MODE", "local").strip().lower()
+# Worker shu muddat ichida xabar bermasa (heartbeat), video boshqa worker'ga beriladi.
+WORKER_LEASE_SECONDS = int(os.environ.get("WORKER_LEASE_SECONDS", "600"))
 # 1 bo'lsa, admin orqali yuklangan asl fayl nodelarga muvaffaqiyatli yuklangach diskdan o'chiriladi.
 DELETE_SOURCE_AFTER_UPLOAD = os.environ.get("DELETE_SOURCE_AFTER_UPLOAD", "1") == "1"
 # Cloudflare R2: asl video shu yerga yuklanadi va qayta ishlash tugaguncha turadi (hammasi bo'sh bo'lsa o'chiq).

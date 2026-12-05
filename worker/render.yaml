@@ -1,0 +1,17 @@
+# Do'stlar uchun namuna: Render'da "New → Web Service → Public Git repository"
+# orqali qo'lda ochilganda ham xuddi shu qiymatlar kiritiladi (worker/README.md).
+services:
+  - type: web
+    name: tomosha-worker
+    runtime: python
+    plan: free
+    buildCommand: pip install -r worker/requirements.txt
+    startCommand: python worker/worker.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: MANAGER_URL
+        value: https://videos.ziyodev.uz
+      - key: WORKER_TOKEN
+        sync: false   # admin bergan token

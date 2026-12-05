@@ -18,6 +18,7 @@ from .models import (
     NotificationSettings,
     ProvisionJob,
     Video,
+    Worker,
 )
 
 
@@ -349,11 +350,48 @@ class AutoProvisionSettingsAdmin(admin.ModelAdmin):
         return Account.objects.filter(auto_created=True).count()
 
 
+@admin.register(Worker)
+class WorkerAdmin(admin.ModelAdmin):
+    """Tashqi ffmpeg worker'lar. Yangi worker qo'shilganda token bir marta ko'rsatiladi."""
+
+    list_display = ["name", "enabled", "online", "jobs_done", "jobs_failed", "last_seen_at", "last_status"]
+    list_editable = ["enabled"]
+    readonly_fields = ["last_seen_at", "last_status", "jobs_done", "jobs_failed", "created_at"]
+    fields = ["name", "enabled", *readonly_fields]
+    actions = ["rotate_token"]
+
+    @admin.display(boolean=True, description="Onlayn")
+    def online(self, obj):
+        return obj.is_online()
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            return super().save_model(request, obj, form, change)
+        worker, token = Worker.create_with_token(obj.name)
+        obj.pk, obj.token_hash = worker.pk, worker.token_hash
+        obj.enabled = form.cleaned_data.get("enabled", True)
+        Worker.objects.filter(pk=worker.pk).update(enabled=obj.enabled)
+        self.message_user(
+            request,
+            f"Worker «{worker.name}» tokeni (faqat hozir ko'rinadi, nusxalab oling): {token}",
+            messages.WARNING,
+        )
+
+    @admin.action(description="🔑 Yangi token berish (eskisi ishlamay qoladi)")
+    def rotate_token(self, request, queryset):
+        import secrets
+
+        for worker in queryset:
+            token = "wk_" + secrets.token_urlsafe(32)
+            Worker.objects.filter(pk=worker.pk).update(token_hash=Worker.hash_token(token))
+            self.message_user(request, f"«{worker.name}» yangi tokeni: {token}", messages.WARNING)
+
+
 @admin.register(Video)
 class VideoAdmin(admin.ModelAdmin):
-    list_display = ["title", "status", "moderation", "progress", "watch", "short_log", "created_at"]
-    list_filter = ["moderation", "status", "is_short"]
-    readonly_fields = ["uid", "status", "log", "view_count", "like_count"]
+    list_display = ["title", "status", "worker_stage", "moderation", "progress", "watch", "short_log", "created_at"]
+    list_filter = ["moderation", "status", "worker_stage", "is_short"]
+    readonly_fields = ["uid", "status", "worker_stage", "worker", "lease_until", "log", "view_count", "like_count"]
     actions = ["process", "remove", "approve", "reject"]
 
     @admin.action(description="✅ Tasdiqlash (lentaga chiqarish)")

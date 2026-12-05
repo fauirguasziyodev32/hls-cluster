@@ -3,6 +3,7 @@ import re
 import secrets
 import shutil
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 from django.conf import settings
@@ -12,6 +13,7 @@ from django.db.models import F, Q, Sum
 from django.db.models.functions import Lower
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
+from django.utils import timezone
 
 
 def new_uid():
@@ -194,6 +196,22 @@ class Video(models.Model):
     playlist = models.TextField(blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Tashqi worker'lar rejimi (PROCESSING_MODE=workers): navbatdagi holat.
+    WORKER_STAGES = [
+        ("", "—"),
+        ("queued", "Worker kutilmoqda"),
+        ("claimed", "Worker ishlamoqda"),
+        ("distributing", "Nodelarga tarqatilmoqda"),
+    ]
+    worker_stage = models.CharField(
+        max_length=12, choices=WORKER_STAGES, blank=True, default="", db_index=True, editable=False
+    )
+    worker = models.ForeignKey(
+        "Worker", null=True, blank=True, on_delete=models.SET_NULL, related_name="videos", editable=False
+    )
+    lease_until = models.DateTimeField(null=True, blank=True, editable=False)
+    worker_attempts = models.PositiveSmallIntegerField(default=0, editable=False)
+
     class Meta:
         ordering = ["-id"]
 
@@ -237,6 +255,42 @@ class VideoLike(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["user", "video"], name="unique_user_video_like")
         ]
+
+
+class Worker(models.Model):
+    """Videoni ffmpeg bilan ishlovchi tashqi server (masalan, do'stning bepul Render'i).
+
+    Worker baza, R2 yoki PythonAnywhere kalitlarini bilmaydi: faqat o'z tokeni bilan
+    bosh serverdan ish oladi va fayllarga bir martalik havolalar orqali kiradi.
+    """
+
+    name = models.CharField(max_length=80, unique=True)
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    enabled = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+    last_status = models.CharField(max_length=255, blank=True, editable=False)
+    jobs_done = models.PositiveIntegerField(default=0, editable=False)
+    jobs_failed = models.PositiveIntegerField(default=0, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    @staticmethod
+    def hash_token(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def create_with_token(cls, name):
+        """Yangi worker va uning tokeni (token faqat shu yerda bir marta ko'rinadi)."""
+        token = "wk_" + secrets.token_urlsafe(32)
+        return cls.objects.create(name=name, token_hash=cls.hash_token(token)), token
+
+    def is_online(self):
+        return bool(self.last_seen_at) and timezone.now() - self.last_seen_at < timedelta(minutes=3)
 
 
 class Follow(models.Model):

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import api, mobile_api, site_pages, views
+from . import api, mobile_api, site_pages, views, worker_api
 
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
@@ -14,6 +14,11 @@ urlpatterns = [
     path("api/v2/users/<uuid:user_id>/", mobile_api.api_channel, name="mobile-channel"),
     path("api/v2/users/<uuid:user_id>/follow/", mobile_api.api_channel_follow, name="mobile-channel-follow"),
     path("api/v2/following/", mobile_api.api_following, name="mobile-following"),
+    path("api/worker/claim/", worker_api.claim, name="worker-claim"),
+    path("api/worker/jobs/<str:uid>/urls/", worker_api.upload_urls, name="worker-urls"),
+    path("api/worker/jobs/<str:uid>/heartbeat/", worker_api.heartbeat, name="worker-heartbeat"),
+    path("api/worker/jobs/<str:uid>/done/", worker_api.done, name="worker-done"),
+    path("api/worker/jobs/<str:uid>/fail/", worker_api.fail, name="worker-fail"),
     path(
         "api/v2/profile/email/send/",
         mobile_api.api_email_verification_send,
