@@ -167,6 +167,7 @@ def loop():
         try:
             state["status"] = "ish kutmoqda"
             job = api.post("claim/", {"status": "ish kutmoqda"})["job"]
+            state["last_error"] = ""  # ulanish tiklandi — eski xato endi dolzarb emas
         except Exception as exc:
             state["status"] = "bosh serverga ulanib bo'lmadi"
             state["last_error"] = str(exc)[:500]
