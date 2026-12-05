@@ -1598,7 +1598,7 @@ class AutoProvisionScheduleTests(TestCase):
         self.scheduler = scheduler
         self.config = AutoProvisionSettings.load()
         self.config.enabled = True
-        self.config.interval_hours = 2
+        self.config.interval_minutes = 120
         self.config.quota_mb = 300
         self.config.save()
         p = patch.object(pa_provisioner, "provision_accounts_in_background")
@@ -1653,7 +1653,7 @@ class AutoProvisionScheduleTests(TestCase):
         response = self.client.get("/admin/videos/autoprovisionsettings/")
         self.assertRedirects(response, f"/admin/videos/autoprovisionsettings/{self.config.pk}/change/")
         page = self.client.get(f"/admin/videos/autoprovisionsettings/{self.config.pk}/change/")
-        self.assertContains(page, "Har necha soatda")
+        self.assertContains(page, "Har necha daqiqada")
         self.assertContains(page, "1 daqiqa ichida")
 
 
@@ -1840,10 +1840,10 @@ class AdminBotTests(TestCase):
         from videos import telegram_bot
 
         telegram_bot.handle_callback(self._callback("sch:on"))
-        telegram_bot.handle_callback(self._callback("sch:int:6"))
+        telegram_bot.handle_callback(self._callback("sch:int:360"))
         config = AutoProvisionSettings.load()
         self.assertTrue(config.enabled)
-        self.assertEqual(config.interval_hours, 6)
+        self.assertEqual(config.interval_minutes, 360)
 
     @patch("videos.telegram_bot._api_request")
     @patch("videos.telegram_bot.start_new_servers")
@@ -1981,7 +1981,7 @@ class AdminBotFlowTests(TestCase):
         telegram_bot.handle_callback(self._callback("ask:interval"))
         telegram_bot.handle_message(MagicMock(), self._msg("/cancel"))
         telegram_bot.handle_message(MagicMock(), self._msg("5"))
-        self.assertNotEqual(AutoProvisionSettings.load().interval_hours, 5)
+        self.assertNotEqual(AutoProvisionSettings.load().interval_minutes, 5)
         self.assertIn("tugmalardan", mock_send.call_args.args[1])
 
     def test_videos_view_filters_and_pages(self):
@@ -2796,3 +2796,41 @@ class KinoMtprotoTests(TransactionTestCase):
         self.assertEqual(size, 30)
         self.assertEqual(seen, [10, 20, 30])
         self.assertEqual(NotificationSettings.load().mtproto_session, "SESSION-1")
+
+
+class ScheduleMinutesTests(TestCase):
+    """Avto server jadvali daqiqada: masalan, har 50 daqiqada."""
+
+    def test_parse_interval(self):
+        from videos.telegram_bot import parse_interval
+
+        self.assertEqual(parse_interval("50"), 50)
+        self.assertEqual(parse_interval("50 daqiqa"), 50)
+        self.assertEqual(parse_interval("2 soat"), 120)
+        self.assertEqual(parse_interval("1.5s"), 90)
+        self.assertIsNone(parse_interval("5"))  # 10 daqiqadan kam
+        self.assertIsNone(parse_interval("abc"))
+        self.assertIsNone(parse_interval("31 kun"))
+
+    def test_format_interval(self):
+        from videos.models import format_interval
+
+        self.assertEqual(format_interval(50), "50 daqiqa")
+        self.assertEqual(format_interval(60), "1 soat")
+        self.assertEqual(format_interval(90), "1 soat 30 daqiqa")
+
+    @patch.object(pa_provisioner, "provision_accounts_in_background", return_value=MagicMock(pk=3))
+    def test_tick_every_50_minutes(self, provision):
+        from videos import scheduler
+
+        config = AutoProvisionSettings.load()
+        config.enabled = True
+        config.interval_minutes = 50
+        config.save()
+        now = timezone.now()
+        scheduler.tick(now)
+        self.assertIn("har 50 daqiqada", provision.call_args.kwargs["reason"])
+        scheduler.tick(now + timedelta(minutes=49))
+        self.assertEqual(provision.call_count, 1)
+        scheduler.tick(now + timedelta(minutes=50))
+        self.assertEqual(provision.call_count, 2)

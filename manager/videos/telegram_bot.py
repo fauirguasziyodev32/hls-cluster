@@ -33,6 +33,9 @@ from django.utils import timezone
 from django.utils.text import get_valid_filename
 
 from .models import (
+    INTERVAL_MAX_MINUTES,
+    INTERVAL_MIN_MINUTES,
+    format_interval,
     Account,
     AutoProvisionSettings,
     CronJobAccount,
@@ -369,7 +372,11 @@ def _show(chat_id, view, callback=None, prefix=""):
 
 AWAIT_TTL = 15 * 60
 ASK_TEXT = {
-    "interval": "⏰ Necha soatda bir yangi server ochilsin?\nRaqam yuboring (1–720), masalan: 5",
+    "interval": (
+        "⏰ Qancha vaqtda bir yangi server ochilsin?\n"
+        "Daqiqada yuboring (10 dan katta), masalan: 50\n"
+        "Soatda ham bo'ladi: 2 soat"
+    ),
     "cron": (
         "🔑 cron-job.org API kalitini yuboring.\n\n"
         "Qayerdan olinadi: cron-job.org → Settings → API keys → Create.\n"
@@ -935,9 +942,9 @@ def _schedule_line(sched):
     if not sched.enabled:
         return "o'chirilgan"
     if sched.last_run_at:
-        nxt = timezone.localtime(sched.last_run_at + timedelta(hours=sched.interval_hours))
-        return f"har {sched.interval_hours} soatda (keyingisi {nxt:%d.%m %H:%M})"
-    return f"har {sched.interval_hours} soatda (1 daqiqa ichida boshlanadi)"
+        nxt = timezone.localtime(sched.last_run_at + timedelta(minutes=sched.interval_minutes))
+        return f"har {format_interval(sched.interval_minutes)}da (keyingisi {nxt:%d.%m %H:%M})"
+    return f"har {format_interval(sched.interval_minutes)}da (1 daqiqa ichida boshlanadi)"
 
 
 def schedule_message():
@@ -945,37 +952,54 @@ def schedule_message():
     limit = sched.max_accounts or "cheklanmagan"
     text = (
         "⏰ Avto server yaratish jadvali\n\n"
-        "Joy tugab qolmasligi uchun bot har N soatda yangi PythonAnywhere server ochadi.\n\n"
+        "Joy tugab qolmasligi uchun bot muntazam ravishda yangi PythonAnywhere server ochadi.\n\n"
         f"Holat: {_schedule_line(sched)}\n"
         f"Yangi server hajmi: {sched.quota_mb} MB\n"
         f"Limit: {limit}\n"
         f"Oxirgi natija: {sched.last_result or '—'}"
     )
     toggle = _btn("⏸ O'chirish", "sch:off") if sched.enabled else _btn("▶️ Yoqish", "sch:on")
-    hours = [1, 2, 3, 6, 12, 24]
+    choices = [30, 50, 60, 120, 180, 360, 720, 1440]
 
-    def chip(h):
-        return _btn(f"{'• ' if sched.interval_hours == h else ''}{h} soat", f"sch:int:{h}")
+    def chip(m):
+        return _btn(f"{'• ' if sched.interval_minutes == m else ''}{format_interval(m)}", f"sch:int:{m}")
 
     rows = [
         [toggle],
-        [chip(h) for h in hours[:3]],
-        [chip(h) for h in hours[3:]],
+        [chip(m) for m in choices[:4]],
+        [chip(m) for m in choices[4:]],
         [_btn("✏️ Boshqa oraliq", "ask:interval")],
         _back("nav:settings"),
     ]
     return text, {"inline_keyboard": rows}
 
 
-def _set_schedule(enabled=None, hours=None):
+def parse_interval(text):
+    """ "50" / "50 daqiqa" / "50m" → 50; "2 soat" / "2s" / "1.5h" → daqiqalar. Noto'g'ri bo'lsa None."""
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*([a-z'‘’ʻ]*)\s*", (text or "").lower())
+    if not m:
+        return None
+    value = float(m.group(1).replace(",", "."))
+    unit = m.group(2)
+    if unit in ("", "m", "min", "daq", "daqiqa"):
+        minutes = value
+    elif unit in ("s", "h", "soat", "hour", "hours"):
+        minutes = value * 60
+    else:
+        return None
+    minutes = round(minutes)
+    return minutes if INTERVAL_MIN_MINUTES <= minutes <= INTERVAL_MAX_MINUTES else None
+
+
+def _set_schedule(enabled=None, minutes=None):
     sched = AutoProvisionSettings.load()
     fields = []
     if enabled is not None:
         sched.enabled = enabled
         fields.append("enabled")
-    if hours is not None:
-        sched.interval_hours = hours
-        fields.append("interval_hours")
+    if minutes is not None:
+        sched.interval_minutes = minutes
+        fields.append("interval_minutes")
     sched.save(update_fields=fields)
 
 
@@ -1180,11 +1204,12 @@ def _delete_message(chat_id, message_id):
 def _handle_input(chat_id, kind, text, message):
     """Bot so'ragan qiymat keldi: to'g'ri bo'lsa saqlaydi, bo'lmasa qayta so'raydi."""
     if kind == "interval":
-        if not text.isdigit() or not 1 <= int(text) <= 720:
-            _ask(chat_id, kind, "Faqat 1 dan 720 gacha raqam yuboring.")
+        minutes = parse_interval(text)
+        if minutes is None:
+            _ask(chat_id, kind, "10 daqiqadan 30 kungacha bo'lsin, masalan: 50 yoki 2 soat.")
             return
         _stop_waiting(chat_id)
-        _set_schedule(hours=int(text))
+        _set_schedule(minutes=minutes)
         _show(chat_id, schedule_message(), prefix="✅ Saqlandi.\n\n")
         return
     if kind == "cron":
@@ -1335,7 +1360,7 @@ def handle_message(request, message):
         return
     if command == "/interval":
         if args:
-            _handle_input(chat_id, "interval", args[0], message)
+            _handle_input(chat_id, "interval", " ".join(args), message)
         else:
             _ask(chat_id, "interval")
         return
@@ -1524,8 +1549,8 @@ def handle_callback(callback):
     if kind == "sch":
         if action in {"on", "off"}:
             _set_schedule(enabled=action == "on")
-        elif action == "int" and arg.isdigit() and 1 <= int(arg) <= 720:
-            _set_schedule(hours=int(arg))
+        elif action == "int" and arg.isdigit() and parse_interval(arg):
+            _set_schedule(minutes=int(arg))
         _answer(callback, "Saqlandi")
         _show(chat_id, schedule_message(), callback)
         return

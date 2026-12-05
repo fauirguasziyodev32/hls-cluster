@@ -320,10 +320,10 @@ class NotificationSettingsAdmin(admin.ModelAdmin):
 
 @admin.register(AutoProvisionSettings)
 class AutoProvisionSettingsAdmin(admin.ModelAdmin):
-    """Bitta sozlama: har N soatda avtomatik yangi server yaratish."""
+    """Bitta sozlama: har N daqiqada avtomatik yangi server yaratish."""
 
     fieldsets = [
-        (None, {"fields": ["enabled", "interval_hours", "quota_mb", "setup_cron", "max_accounts"]}),
+        (None, {"fields": ["enabled", "interval_minutes", "quota_mb", "setup_cron", "max_accounts"]}),
         ("Holat", {"fields": ["last_run_at", "next_run", "last_result", "auto_count"]}),
     ]
     readonly_fields = ["last_run_at", "next_run", "last_result", "auto_count"]
@@ -348,7 +348,7 @@ class AutoProvisionSettingsAdmin(admin.ModelAdmin):
             return "O'chirilgan"
         if not obj.last_run_at:
             return "1 daqiqa ichida"
-        return timezone.localtime(obj.last_run_at + timedelta(hours=obj.interval_hours)).strftime(
+        return timezone.localtime(obj.last_run_at + timedelta(minutes=obj.interval_minutes)).strftime(
             "%d.%m.%Y %H:%M"
         )
 

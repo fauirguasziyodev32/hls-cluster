@@ -495,15 +495,26 @@ def _default_auto_quota():
     return settings.PA_AUTO_QUOTA_MB
 
 
+INTERVAL_MIN_MINUTES = 10
+INTERVAL_MAX_MINUTES = 30 * 24 * 60
+
+
+def format_interval(minutes):
+    """50 → "50 daqiqa", 60 → "1 soat", 90 → "1 soat 30 daqiqa"."""
+    hours, mins = divmod(int(minutes), 60)
+    parts = ([f"{hours} soat"] if hours else []) + ([f"{mins} daqiqa"] if mins else [])
+    return " ".join(parts) or "0 daqiqa"
+
+
 class AutoProvisionSettings(models.Model):
     """Jadval bo'yicha avtomatik yangi server (PythonAnywhere akkaunt) yaratish (bitta yozuv)."""
 
     enabled = models.BooleanField("Yoqilgan", default=False)
-    interval_hours = models.PositiveIntegerField(
-        "Har necha soatda",
-        default=1,
-        validators=[MinValueValidator(1), MaxValueValidator(24 * 30)],
-        help_text="Masalan 1 — har soatda bitta yangi server yaratiladi.",
+    interval_minutes = models.PositiveIntegerField(
+        "Har necha daqiqada",
+        default=60,
+        validators=[MinValueValidator(INTERVAL_MIN_MINUTES), MaxValueValidator(INTERVAL_MAX_MINUTES)],
+        help_text="Daqiqada: 50 — har 50 daqiqada, 60 — har soatda, 1440 — kuniga bitta yangi server.",
     )
     quota_mb = models.PositiveIntegerField(
         "Hajm (MB)", default=_default_auto_quota, help_text="Yangi serverga ajratiladigan joy."
@@ -524,7 +535,7 @@ class AutoProvisionSettings(models.Model):
         verbose_name_plural = "Avto server yaratish (jadval)"
 
     def __str__(self):
-        return f"Har {self.interval_hours} soatda" if self.enabled else "O'chirilgan"
+        return f"Har {format_interval(self.interval_minutes)}da" if self.enabled else "O'chirilgan"
 
     @classmethod
     def load(cls):

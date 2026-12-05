@@ -20,7 +20,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from . import pa_provisioner
-from .models import Account, AutoProvisionSettings
+from .models import Account, AutoProvisionSettings, format_interval
 
 log = logging.getLogger(__name__)
 CHECK_EVERY_SECONDS = 60
@@ -35,7 +35,7 @@ def tick(now=None):
     config = AutoProvisionSettings.load()
     if not config.enabled:
         return None
-    if config.last_run_at and now - config.last_run_at < timedelta(hours=config.interval_hours):
+    if config.last_run_at and now - config.last_run_at < timedelta(minutes=config.interval_minutes):
         return None
 
     # Navbatni atomik olamiz: boshqa jarayon allaqachon olgan bo'lsa — hech narsa qilmaymiz.
@@ -56,7 +56,7 @@ def tick(now=None):
         count=1,
         quota_mb=config.quota_mb,
         setup_cron=config.setup_cron,
-        reason=f"Jadval: har {config.interval_hours} soatda",
+        reason=f"Jadval: har {format_interval(config.interval_minutes)}da",
     )
     _result(config, f"Boshlandi: Provision job #{job.pk} ({timezone.localtime(now):%d.%m %H:%M})")
     return job
