@@ -198,6 +198,9 @@ try:
 except ValueError as exc:
     raise ImproperlyConfigured("TELEGRAM_ADMIN_ID musbat son bo'lishi kerak.") from exc
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+# 20 MB dan katta videoni botdan olish uchun (MTProto). my.telegram.org → API development tools.
+TG_API_ID = os.environ.get("TG_API_ID", "").strip()
+TG_API_HASH = os.environ.get("TG_API_HASH", "").strip()
 TELEGRAM_WEBHOOK_URL = os.environ.get("TELEGRAM_WEBHOOK_URL", "").strip()
 if TELEGRAM_BOT_TOKEN and not TELEGRAM_WEBHOOK_SECRET:
     # Alohida sir berilmagan bo'lsa SECRET_KEY'dan barqaror sir hosil qilamiz.

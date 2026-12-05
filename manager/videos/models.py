@@ -198,6 +198,13 @@ class Video(models.Model):
     playlist = models.TextField(blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Kino katalogi (kinolar.db) bilan bog'lanish: bot orqali yuklangan film/serial qismi.
+    catalog = models.ForeignKey(
+        "CatalogTitle", null=True, blank=True, on_delete=models.SET_NULL, related_name="videos"
+    )
+    episode = models.PositiveIntegerField("Qism", null=True, blank=True)
+    quality = models.CharField("Sifat", max_length=20, blank=True)
+
     # Tashqi worker'lar rejimi (PROCESSING_MODE=workers): navbatdagi holat.
     WORKER_STAGES = [
         ("", "—"),
@@ -448,6 +455,18 @@ class NotificationSettings(models.Model):
     )
     notify_new_server = models.BooleanField("Yangi server yaratilganda", default=True)
     notify_server_error = models.BooleanField("Server yaratishda xato bo'lganda", default=True)
+    import_owner = models.ForeignKey(
+        AppUser,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Bot orqali yuklangan kinolar kanali",
+        help_text="Botga yuborilgan kinolar shu foydalanuvchi (kanal) nomidan chiqadi. "
+        "Bo'sh bo'lsa «Tomosha Kino» avtomatik yaratiladi.",
+    )
+    # Katta fayllar MTProto orqali yuklanadi; bot sessiyasi qayta login qilmaslik uchun saqlanadi.
+    mtproto_session = models.TextField(blank=True, editable=False)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -632,3 +651,74 @@ class TrackLike(models.Model):
     class Meta:
         ordering = ["-created_at"]
         constraints = [models.UniqueConstraint(fields=["user", "track"], name="unique_track_like")]
+
+
+class CatalogTitle(models.Model):
+    """Kino katalogi (uzmovi.net'dan yig'ilgan kinolar.db). `id` — captiondagi "Kod"."""
+
+    KIND = [("film", "Film"), ("serial", "Serial")]
+    id = models.PositiveIntegerField("Kod", primary_key=True)
+    kind = models.CharField("Turi", max_length=6, choices=KIND, default="film", db_index=True)
+    title = models.CharField("Nomi", max_length=200, db_index=True)
+    alt_title = models.CharField("Asl nomi", max_length=200, blank=True)
+    year = models.PositiveSmallIntegerField("Yili", null=True, blank=True)
+    imdb = models.FloatField("IMDb", null=True, blank=True)
+    poster_url = models.URLField("Poster", max_length=300, blank=True)
+    description = models.TextField("Tavsif", blank=True)
+    duration_text = models.CharField("Davomiyligi", max_length=40, blank=True)
+    language = models.CharField("Til", max_length=80, blank=True)
+    genres = models.JSONField("Janrlar", default=list, blank=True)
+    countries = models.JSONField("Davlatlar", default=list, blank=True)
+    source_url = models.URLField("Manba", max_length=300, blank=True)
+
+    class Meta:
+        verbose_name = "Katalogdagi kino"
+        verbose_name_plural = "Kino katalogi"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.id} · {self.title}" + (f" ({self.year})" if self.year else "")
+
+
+class TelegramImport(models.Model):
+    """Admin botga yuborgan video: navbat → yuklab olish (R2) → qayta ishlash."""
+
+    STATUS = [
+        ("queued", "Navbatda"),
+        ("downloading", "Yuklab olinmoqda"),
+        ("done", "Saqlandi"),
+        ("failed", "Xato"),
+        ("duplicate", "Takror"),
+    ]
+    chat_id = models.BigIntegerField()
+    message_id = models.BigIntegerField()
+    status_message_id = models.BigIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=12, choices=STATUS, default="queued", db_index=True)
+    caption = models.TextField(blank=True)
+    file_id = models.CharField(max_length=255)
+    file_name = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=100, blank=True)
+    file_size = models.PositiveBigIntegerField(default=0)
+    duration = models.PositiveIntegerField(null=True, blank=True)
+    width = models.PositiveIntegerField(null=True, blank=True)
+    height = models.PositiveIntegerField(null=True, blank=True)
+    # Captiondan aniqlangan ma'lumot
+    code = models.PositiveIntegerField(null=True, blank=True)
+    title = models.CharField(max_length=200, blank=True)
+    episode = models.PositiveIntegerField(null=True, blank=True)
+    quality = models.CharField(max_length=20, blank=True)
+    catalog = models.ForeignKey(CatalogTitle, null=True, blank=True, on_delete=models.SET_NULL)
+    downloaded = models.PositiveBigIntegerField(default=0)
+    error = models.TextField(blank=True)
+    video = models.ForeignKey(Video, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Botdan yuklangan video"
+        verbose_name_plural = "Botdan yuklangan videolar"
+        ordering = ["-id"]
+        constraints = [models.UniqueConstraint(fields=["chat_id", "message_id"], name="unique_tg_import_message")]
+
+    def __str__(self):
+        return self.title or self.file_name or f"#{self.pk}"

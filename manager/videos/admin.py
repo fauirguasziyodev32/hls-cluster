@@ -15,12 +15,14 @@ from .models import (
     AppUser,
     AutoProvisionSettings,
     AutoReloadJob,
+    CatalogTitle,
     Category,
     CronJobAccount,
     NotificationSettings,
     Playlist,
     PlaylistItem,
     ProvisionJob,
+    TelegramImport,
     Track,
     Video,
     Worker,
@@ -610,3 +612,32 @@ class AppUserAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False  # foydalanuvchilar faqat ilovadan ro'yxatdan o'tadi
+
+
+@admin.register(CatalogTitle)
+class CatalogTitleAdmin(admin.ModelAdmin):
+    """kinolar.db katalogi: botga yuborilgan captiondagi "Kod" shu yerdagi ID."""
+
+    list_display = ["id", "title", "alt_title", "kind", "year", "imdb", "video_count"]
+    list_filter = ["kind"]
+    search_fields = ["=id", "title", "alt_title"]
+
+    @admin.display(description="Yuklangan")
+    def video_count(self, obj):
+        return obj.videos.count()
+
+
+@admin.register(TelegramImport)
+class TelegramImportAdmin(admin.ModelAdmin):
+    list_display = ["id", "title", "code", "episode", "quality", "status", "size_mb", "video", "created_at"]
+    list_filter = ["status", "quality"]
+    search_fields = ["title", "caption", "=code"]
+    raw_id_fields = ["catalog", "video"]
+    readonly_fields = [f.name for f in TelegramImport._meta.fields]
+
+    @admin.display(description="Hajmi")
+    def size_mb(self, obj):
+        return f"{obj.file_size / 1024 / 1024:.0f} MB" if obj.file_size else "—"
+
+    def has_add_permission(self, request):
+        return False

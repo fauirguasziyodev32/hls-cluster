@@ -1216,6 +1216,21 @@ def _handle_input(chat_id, kind, text, message):
 
 
 def _upload_from_telegram(chat_id, message):
+    from . import kino_import, r2
+
+    if r2.enabled():
+        # Kino oqimi: caption tahlili + katalog + 2 GB gacha (R2'ga oqim bilan).
+        try:
+            imp, created = kino_import.create_import(message)
+        except kino_import.ImportError_ as exc:
+            send_message(chat_id, f"⚠️ Video qabul qilinmadi: {exc}")
+            return
+        if not created:
+            return  # Telegram webhook'ni qayta yubordi
+        kino_import.show_status(imp)
+        if imp.status == "queued":
+            kino_import.ensure_worker()
+        return
     if not settings.PROCESSING_ENABLED:
         send_message(chat_id, "Bu serverda video qayta ishlash o'chirilgan.")
         return
@@ -1425,6 +1440,11 @@ def handle_callback(callback):
             _answer(callback)
             _ask(chat_id, action)
             return
+    if kind == "kino":
+        from . import kino_import
+
+        _answer(callback, kino_import.handle_callback(action, arg))
+        return
     if kind == "msg" and action == "del":
         _answer(callback, "O'chirildi")
         _delete_message(chat_id, message.get("message_id"))

@@ -2637,3 +2637,118 @@ class TrackApiTests(CatalogTestBase):
             self.assertEqual(self.client.delete(f"/api/v2/tracks/{uid}/", **self.h).status_code, 200)
         delete.assert_called()
         self.assertFalse(Track.objects.filter(uid=uid).exists())
+
+
+class KinoImportTests(TestCase):
+    """Admin botga kino yuboradi: caption → katalog → R2 (multipart) → Video."""
+
+    CAPTION = "🎬 Kingsman 2 Oltin halqa yuqori sifatda\n📺 720p\n🔢 Kod: 549\n🌐 uzmovi.net"
+
+    def _msg(self, mid=10, size=5 * 1024 * 1024, caption=CAPTION):
+        return {
+            "message_id": mid,
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 777},
+            "caption": caption,
+            "video": {"file_id": f"F{mid}", "file_size": size, "duration": 5000, "width": 1280,
+                      "height": 720, "mime_type": "video/mp4", "file_name": "kingsman.mp4"},
+        }
+
+    def test_catalog_loaded_from_kinolar_db(self):
+        from videos.models import CatalogTitle
+
+        self.assertGreater(CatalogTitle.objects.count(), 7900)
+        self.assertEqual(CatalogTitle.objects.get(pk=16).alt_title, "PK")
+
+    def test_parse_caption_film_and_serial(self):
+        from videos.kino_import import parse_caption
+
+        film = parse_caption(self.CAPTION)
+        self.assertEqual(
+            (film["title"], film["quality"], film["code"], film["episode"]),
+            ("Kingsman 2 Oltin halqa", "720p", 549, None),
+        )
+        serial = parse_caption("🎬 Qashqirlar makoni 1 va 2 fasl\n166-qism\n📺 serial\n🔢 Kod: 441\n🌐 uzmovi.net")
+        self.assertEqual((serial["title"], serial["episode"], serial["serial"], serial["code"]),
+                         ("Qashqirlar makoni 1 va 2 fasl", 166, True, 441))
+        self.assertEqual(parse_caption("Shunchaki nom")["title"], "Shunchaki nom")
+
+    @patch("videos.r2.enabled", return_value=True)
+    def test_create_import_uses_catalog_and_detects_duplicates(self, _):
+        from videos.kino_import import create_import
+        from videos.models import CatalogTitle
+
+        cat = CatalogTitle.objects.get(pk=549)
+        imp, created = create_import(self._msg())
+        self.assertTrue(created)
+        self.assertEqual((imp.catalog_id, imp.quality, imp.status), (549, "720p", "queued"))
+        self.assertTrue(imp.title.startswith(cat.title))
+        self.assertFalse(create_import(self._msg())[1])  # webhook takrori
+        dup, _ = create_import(self._msg(mid=11))
+        self.assertEqual(dup.status, "duplicate")
+
+    @override_settings(TG_API_ID="", TG_API_HASH="")
+    @patch("videos.r2.enabled", return_value=True)
+    def test_big_file_without_api_keys_fails_clearly(self, _):
+        from videos.kino_import import can_download, create_import
+
+        imp, _ = create_import(self._msg(size=900 * 1024 * 1024))
+        self.assertIn("TG_API_ID", can_download(imp))
+
+    @patch("videos.r2.enabled", return_value=True)
+    @patch("videos.kino_import.show_status")
+    @patch("videos.services.process_in_background", return_value=True)
+    def test_run_import_small_file_via_bot_api(self, process, *_):
+        from videos import kino_import
+
+        imp, _ = kino_import.create_import(self._msg())
+        written = []
+
+        class FakeWriter:
+            def __init__(self, key, content_type=""):
+                self.key = key
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def write(self, chunk):
+                written.append(chunk)
+
+        with patch("videos.r2.MultipartWriter", FakeWriter), patch(
+            "videos.kino_import._download_bot_api", side_effect=lambda i, w, p: (w.write(b"x" * 100), 100)[1]
+        ):
+            kino_import.run_import(imp)
+        imp.refresh_from_db()
+        self.assertEqual(imp.status, "done")
+        video = imp.video
+        self.assertEqual((video.catalog_id, video.quality, video.moderation), (549, "720p", "approved"))
+        self.assertTrue(video.source_key.startswith("sources/"))
+        self.assertEqual(video.owner.first_name, "Tomosha Kino")
+        self.assertIn("IMDb", video.description)
+        process.assert_called_once_with(video.pk)
+
+    def test_multipart_writer_splits_parts(self):
+        from videos import r2
+
+        calls = []
+        with patch("videos.r2.create_multipart", return_value="UP"), patch(
+            "videos.r2.upload_part", side_effect=lambda k, u, n, d: calls.append((n, len(d))) or f'"e{n}"'
+        ), patch("videos.r2.complete_multipart") as complete:
+            with r2.MultipartWriter("sources/x/a.mp4", part_size=10) as w:
+                for _ in range(5):
+                    w.write(b"1234567")  # 35 bayt
+        self.assertEqual(calls, [(1, 10), (2, 10), (3, 10), (4, 5)])
+        complete.assert_called_once_with("sources/x/a.mp4", "UP", ['"e1"', '"e2"', '"e3"', '"e4"'])
+
+        with patch("videos.r2.create_multipart", return_value="UP"), patch(
+            "videos.r2.upload_part", return_value='"e"'
+        ), patch("videos.r2.abort_multipart") as abort, patch("videos.r2.complete_multipart") as complete2:
+            with self.assertRaises(RuntimeError):
+                with r2.MultipartWriter("k", part_size=10) as w:
+                    w.write(b"x" * 25)
+                    raise RuntimeError("uzildi")
+        abort.assert_called_once()
+        complete2.assert_not_called()
