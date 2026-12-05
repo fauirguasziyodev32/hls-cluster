@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import api, mobile_api, site_pages, views, worker_api
+from . import api, catalog_api, mobile_api, music_api, site_pages, views, worker_api
 
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
@@ -30,6 +30,22 @@ urlpatterns = [
         name="mobile-email-verify",
     ),
     path("api/v2/feed/", mobile_api.api_feed, name="mobile-feed"),
+    path("api/v2/categories/", catalog_api.api_categories, name="mobile-categories"),
+    path("api/v2/playlists/", catalog_api.api_playlists, name="mobile-playlists"),
+    path("api/v2/playlists/<slug:uid>/", catalog_api.api_playlist_detail, name="mobile-playlist-detail"),
+    path("api/v2/playlists/<slug:uid>/videos/", catalog_api.api_playlist_videos, name="mobile-playlist-videos"),
+    path(
+        "api/v2/playlists/<slug:uid>/videos/<slug:video_uid>/",
+        catalog_api.api_playlist_videos,
+        name="mobile-playlist-video",
+    ),
+    path("api/v2/tracks/", music_api.api_tracks, name="mobile-tracks"),
+    path("api/v2/tracks/upload/", music_api.api_track_upload, name="mobile-track-upload"),
+    path("api/v2/tracks/<slug:uid>/", music_api.api_track_detail, name="mobile-track-detail"),
+    path("api/v2/tracks/<slug:uid>/complete/", music_api.api_track_complete, name="mobile-track-complete"),
+    path("api/v2/tracks/<slug:uid>/cover/", music_api.api_track_cover, name="mobile-track-cover"),
+    path("api/v2/tracks/<slug:uid>/like/", music_api.api_track_like, name="mobile-track-like"),
+    path("api/v2/tracks/<slug:uid>/play/", music_api.api_track_play, name="mobile-track-play"),
     path("api/v2/history/", mobile_api.api_watch_history, name="mobile-history"),
     path("api/v2/videos/upload/", mobile_api.api_video_upload, name="mobile-video-upload"),
     path(

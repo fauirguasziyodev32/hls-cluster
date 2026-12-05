@@ -14,10 +14,13 @@ from videos.models import (
     AppUser,
     AutoProvisionSettings,
     AutoReloadJob,
+    Category,
     CronJobAccount,
     NotificationSettings,
+    Playlist,
     ProvisionJob,
     Segment,
+    Track,
     Video,
     VideoLike,
     WatchHistory,
@@ -1917,7 +1920,7 @@ class AdminBotFlowTests(TestCase):
         telegram_bot.handle_message(MagicMock(), self._msg(telegram_bot.BTN_WORKERS))
         self.assertIn("Workerlar", mock_send.call_args.args[1])
         telegram_bot.handle_message(MagicMock(), self._msg("⏳ Tasdiq kutayotganlar"))  # eski tugma
-        self.assertIn("Tasdiq kutayotgan video yo'q", mock_send.call_args.args[1])
+        self.assertIn("Tasdiq kutayotgan video yoki musiqa yo'q", mock_send.call_args.args[1])
 
     @patch("videos.telegram_bot.send_message")
     @patch("videos.telegram_bot._api_request")
@@ -2429,3 +2432,152 @@ class WorkerQueueTests(TestCase):
         dist.assert_called_once_with(self.video.pk)
         legacy.refresh_from_db()
         self.assertEqual(legacy.worker_stage, "queued")
+
+
+class CatalogTestBase(TestCase):
+    def _session(self):
+        data = self.client.post("/api/v2/session/").json()
+        return AppUser.objects.get(pk=data["user_id"]), {"HTTP_AUTHORIZATION": f"Bearer {data['access_token']}"}
+
+    def setUp(self):
+        self.me, self.h = self._session()
+        self.other, self.oh = self._session()
+
+    def _video(self, owner, title, **kw):
+        kw.setdefault("status", "ready")
+        kw.setdefault("moderation", "approved")
+        return Video.objects.create(owner=owner, title=title, source_key=f"sources/{title}.mp4", **kw)
+
+    def _json(self, method, url, data=None, headers=None):
+        return getattr(self.client, method)(
+            url, data=json.dumps(data or {}), content_type="application/json", **(headers or self.h)
+        )
+
+
+class CategoryApiTests(CatalogTestBase):
+    def test_seeded_and_admin_controls_visibility(self):
+        names = [c["name"] for c in self.client.get("/api/v2/categories/", **self.h).json()["results"]]
+        self.assertEqual(names[0], "Film")
+        Category.objects.filter(kind="video", name="Avto").update(enabled=False)
+        names = [c["name"] for c in self.client.get("/api/v2/categories/", **self.h).json()["results"]]
+        self.assertNotIn("Avto", names)
+        music = self.client.get("/api/v2/categories/?kind=music", **self.h).json()["results"]
+        self.assertIn("Rap", [c["name"] for c in music])
+
+    @override_settings(PROCESSING_ENABLED=True, REQUIRE_EMAIL_VERIFICATION=False)
+    @patch("videos.r2.enabled", return_value=True)
+    @patch("videos.r2.presign_put", return_value="https://r2/put")
+    def test_upload_requires_known_category(self, *_):
+        body = {"filename": "a.mp4", "size_bytes": 10, "title": "A"}
+        bad = self._json("post", "/api/v2/videos/upload/", {**body, "category": "Yo'q"})
+        self.assertEqual(bad.status_code, 400)
+        ok = self._json("post", "/api/v2/videos/upload/", {**body, "category": "film"})
+        self.assertEqual(ok.status_code, 201)
+        self.assertEqual(ok.json()["video"]["category"], "Film")  # kanonik nom
+
+
+class PlaylistApiTests(CatalogTestBase):
+    def test_create_add_list_and_home(self):
+        v1 = self._video(self.me, "one", duration_seconds=60)
+        v2 = self._video(self.other, "two", duration_seconds=30)
+        resp = self._json("post", "/api/v2/playlists/", {"title": "Sevimlilar", "video_uid": v1.uid})
+        self.assertEqual(resp.status_code, 201)
+        pl = resp.json()["playlist"]
+        self.assertEqual((pl["video_count"], pl["total_seconds"], pl["is_mine"]), (1, 60, True))
+
+        url = f"/api/v2/playlists/{pl['uid']}/videos/"
+        self.assertEqual(self._json("post", url, {"video_uid": v2.uid}).status_code, 201)
+        self.assertEqual(self._json("post", url, {"video_uid": v2.uid}).json(), {"added": False})
+
+        mine = self.client.get(f"/api/v2/playlists/?mine=1&contains={v2.uid}", **self.h).json()["results"]
+        self.assertTrue(mine[0]["contains"])
+        detail = self.client.get(f"/api/v2/playlists/{pl['uid']}/", **self.oh).json()
+        self.assertEqual([v["title"] for v in detail["videos"]], ["one", "two"])
+
+        self._json("put", url, {"video_uids": [v2.uid, v1.uid]})
+        detail = self.client.get(f"/api/v2/playlists/{pl['uid']}/", **self.h).json()
+        self.assertEqual([v["title"] for v in detail["videos"]], ["two", "one"])
+
+        home = self.client.get("/api/v2/playlists/", **self.oh).json()["results"]
+        self.assertEqual([p["title"] for p in home], ["Sevimlilar"])
+
+    def test_private_hidden_and_only_owner_edits(self):
+        pl = Playlist.objects.create(owner=self.me, title="Sir", visibility="private")
+        self.assertEqual(self.client.get(f"/api/v2/playlists/{pl.uid}/", **self.oh).status_code, 404)
+        pub = Playlist.objects.create(owner=self.me, title="Ochiq")
+        self.assertEqual(self._json("patch", f"/api/v2/playlists/{pub.uid}/", {"title": "X"}, self.oh).status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/v2/playlists/{pub.uid}/", **self.h).status_code, 200)
+        # Bo'sh playlist bosh ekranga chiqmaydi.
+        Playlist.objects.create(owner=self.me, title="Bo'sh")
+        self.assertEqual(self.client.get("/api/v2/playlists/", **self.oh).json()["results"], [])
+
+    def test_hidden_videos_not_counted_for_others(self):
+        pl = Playlist.objects.create(owner=self.me, title="Aralash")
+        pl.items.create(video=self._video(self.me, "ok"), position=0)
+        pl.items.create(video=self._video(self.me, "wait", moderation="pending"), position=1)
+        mine = self.client.get(f"/api/v2/playlists/{pl.uid}/", **self.h).json()
+        theirs = self.client.get(f"/api/v2/playlists/{pl.uid}/", **self.oh).json()
+        self.assertEqual((mine["playlist"]["video_count"], len(mine["videos"])), (2, 2))
+        self.assertEqual((theirs["playlist"]["video_count"], len(theirs["videos"])), (1, 1))
+
+
+@override_settings(REQUIRE_EMAIL_VERIFICATION=False, MUSIC_MAX_UPLOAD_MB=10)
+@patch("videos.r2.enabled", return_value=True)
+@patch("videos.r2.presign_put", return_value="https://r2/put")
+@patch("videos.r2.presign_get", return_value="https://r2/get")
+class TrackApiTests(CatalogTestBase):
+    def _upload(self, **extra):
+        body = {"filename": "song.mp3", "size_bytes": 1000, "title": "Qo'shiq", "artist": "Ijrochi", "genre": "rap"}
+        body.update(extra)
+        return self._json("post", "/api/v2/tracks/upload/", body)
+
+    def test_upload_complete_and_moderation(self, *_):
+        resp = self._upload(cover={"filename": "c.jpg", "size_bytes": 100}, duration_seconds=181.5)
+        self.assertEqual(resp.status_code, 201)
+        data = resp.json()
+        self.assertIn("cover_upload", data)
+        uid = data["track"]["uid"]
+        self.assertEqual(data["track"]["genre"], "Rap")
+
+        with patch("videos.r2.object_size", return_value=None):
+            self.assertEqual(self.client.post(f"/api/v2/tracks/{uid}/complete/", **self.h).status_code, 409)
+        with patch("videos.r2.object_size", return_value=1000), patch(
+            "videos.telegram_bot.send_track_moderation_request"
+        ) as notify:
+            done = self.client.post(f"/api/v2/tracks/{uid}/complete/", **self.h).json()["track"]
+        self.assertEqual((done["status"], done["moderation"]), ("ready", "pending"))
+        notify.assert_called_once()
+        self.assertEqual(done["stream_url"], "https://r2/get")
+
+        # Tasdiqlanmaguncha boshqalar ko'rmaydi.
+        self.assertEqual(self.client.get("/api/v2/tracks/", **self.oh).json()["count"], 0)
+        self.assertEqual(self.client.get("/api/v2/tracks/?mine=1", **self.h).json()["count"], 1)
+        Track.objects.filter(uid=uid).update(moderation="approved")
+        listing = self.client.get("/api/v2/tracks/?q=ijro", **self.oh).json()
+        self.assertEqual(listing["count"], 1)
+
+        self.assertEqual(self.client.post(f"/api/v2/tracks/{uid}/like/", **self.oh).json()["like_count"], 1)
+        self.client.post(f"/api/v2/tracks/{uid}/play/", **self.oh)
+        self.assertEqual(Track.objects.get(uid=uid).play_count, 1)
+
+    def test_validation(self, *_):
+        self.assertEqual(self._upload(filename="x.exe").status_code, 400)
+        self.assertEqual(self._upload(size_bytes=11 * 1024 * 1024).status_code, 413)
+        self.assertEqual(self._upload(artist="").status_code, 400)
+        self.assertEqual(self._upload(genre="Yo'q janr").status_code, 400)
+
+    def test_clip_must_be_own_video(self, *_):
+        theirs = self._video(self.other, "klip")
+        self.assertEqual(self._upload(clip_uid=theirs.uid).status_code, 400)
+        mine = self._video(self.me, "mening klipim")
+        resp = self._upload(clip_uid=mine.uid)
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.json()["track"]["clip"]["uid"], mine.uid)
+
+    def test_owner_delete_removes_files(self, *_):
+        uid = self._upload().json()["track"]["uid"]
+        self.assertEqual(self.client.delete(f"/api/v2/tracks/{uid}/", **self.oh).status_code, 404)
+        with patch("videos.r2.delete") as delete:
+            self.assertEqual(self.client.delete(f"/api/v2/tracks/{uid}/", **self.h).status_code, 200)
+        delete.assert_called()
+        self.assertFalse(Track.objects.filter(uid=uid).exists())

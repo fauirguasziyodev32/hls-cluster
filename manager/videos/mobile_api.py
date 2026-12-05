@@ -595,6 +595,11 @@ def api_video_upload(request):
         return JsonResponse({"error": "description, category va language matn bo'lishi kerak"}, status=400)
     if len(description) > 5000 or len(category) > 100 or len(language) > 10:
         return JsonResponse({"error": "Video metadata ruxsat etilgan hajmdan uzun"}, status=400)
+    from .catalog_api import resolve_category
+
+    category, category_error = resolve_category(category, kind="video")
+    if category_error:
+        return JsonResponse({"error": category_error}, status=400)
     tags = data.get("tags", [])
     if (
         not isinstance(tags, list)

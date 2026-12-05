@@ -39,6 +39,7 @@ from .models import (
     NotificationSettings,
     ProvisionJob,
     Segment,
+    Track,
     Video,
     Worker,
 )
@@ -541,7 +542,7 @@ def notify_processing_failed(video):
             pass
 
 
-def _edit_decision(callback, note, remaining=0):
+def _edit_decision(callback, note, remaining=0, next_data="mod:next"):
     """Tasdiq kartasiga natijani yozadi; navbatda yana video bo'lsa — "Keyingisi" tugmasi."""
     message = callback.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id")
@@ -552,10 +553,10 @@ def _edit_decision(callback, note, remaining=0):
     rows = [
         row
         for row in markup.get("inline_keyboard", [])
-        if not any((b.get("callback_data") or "").startswith("mod:") for b in row)
+        if not any((b.get("callback_data") or "").startswith(("mod:", "trk:ok", "trk:no")) for b in row)
     ]
     if remaining:
-        rows.append([_btn(f"➡️ Keyingisi ({remaining} ta qoldi)", "mod:next")])
+        rows.append([_btn(f"➡️ Keyingisi ({remaining} ta qoldi)", next_data)])
     if "photo" in message:
         caption = (message.get("caption") or "") + f"\n\n{note}"
         payload = {"chat_id": chat_id, "message_id": message_id, "caption": caption[:1024]}
@@ -598,14 +599,114 @@ def _send_next_pending(chat_id):
 
 
 def _send_pending(chat_id):
-    """Navbatdagi birinchi videoni ko'rsatadi; qolganlari "Keyingisi" tugmasi bilan."""
+    """Navbatdagi birinchi video va trekni ko'rsatadi; qolganlari "Keyingisi" tugmasi bilan."""
     waiting = Video.objects.filter(moderation="pending").exclude(status__in=["ready", "error"]).count()
-    if not _send_next_pending(chat_id):
+    sent_video = _send_next_pending(chat_id)
+    sent_track = _send_next_track(chat_id)
+    if not sent_video and not sent_track:
         note = f"\n⚙️ {waiting} ta video hali testlardan o'tmoqda — tayyor bo'lgach o'zim yuboraman." if waiting else ""
-        send_message(chat_id, "✅ Tasdiq kutayotgan video yo'q." + note)
+        send_message(chat_id, "✅ Tasdiq kutayotgan video yoki musiqa yo'q." + note)
         return
     if waiting:
         send_message(chat_id, f"⚙️ Yana {waiting} ta video testlardan o'tmoqda.")
+
+
+# ---------------------------------------------------------------------------
+# Musiqa (treklar) tasdiqlash
+# ---------------------------------------------------------------------------
+
+
+def _pending_tracks():
+    return Track.objects.filter(status="ready", moderation="pending")
+
+
+def _track_caption(track, header):
+    lines = [header, "", f"🎤 {_short(track.artist, 120)} — {_short(track.title, 200)}"]
+    extra = " · ".join(
+        part
+        for part in (
+            f"💿 {track.album}" if track.album else "",
+            f"🎼 {track.genre}" if track.genre else "",
+            f"⏱ {_fmt_duration(track.duration_seconds)}",
+        )
+        if part
+    )
+    lines.append(extra)
+    lines.append(f"👤 {track.owner}")
+    if track.clip_id:
+        lines.append(f"🎬 Klip: {_short(track.clip.title, 100)} ({track.clip.get_status_display()})")
+    lines.append(f"📌 Holat: {track.get_moderation_display()}")
+    lines.append(f"🆔 {track.uid}")
+    return "\n".join(lines)
+
+
+def _track_keyboard(track):
+    from . import r2
+
+    rows = []
+    if r2.enabled():
+        rows.append([{"text": "🎧 Tinglash", "url": r2.presign_get(track.audio_key, expires=24 * 3600)}])
+    clip_url = preview_url(track.clip) if track.clip_id and track.clip.status == "ready" else None
+    if clip_url:
+        rows.append([{"text": "🎬 Klipni ko'rish", "url": clip_url}])
+    if track.moderation == "pending":
+        rows.append([_btn("✅ Tasdiqlash", f"trk:ok:{track.uid}"), _btn("❌ Rad etish", f"trk:no:{track.uid}")])
+    elif track.moderation == "approved":
+        rows.append([_btn("🙈 Ro'yxatdan olib tashlash", f"trk:no:{track.uid}")])
+    else:
+        rows.append([_btn("↩️ Baribir tasdiqlash", f"trk:ok:{track.uid}")])
+    rows.append([_btn("🗑 O'chirish", f"trk:ask:{track.uid}")])
+    return {"inline_keyboard": rows}
+
+
+def send_track_card(chat_id, track, header):
+    send_message(chat_id, _track_caption(track, header), _track_keyboard(track))
+
+
+def send_track_moderation_request(track):
+    if not enabled():
+        return
+    for chat_id in admin_ids():
+        try:
+            send_track_card(chat_id, track, "🆕 Yangi musiqa yuklandi. Tasdiqlaysizmi?")
+        except TelegramBotError as exc:
+            log.warning("Trek tasdiq so'rovi yuborilmadi (%s): %s", chat_id, exc)
+
+
+def _send_next_track(chat_id):
+    track = _pending_tracks().select_related("owner", "clip").order_by("created_at").first()
+    if not track:
+        return False
+    send_track_card(chat_id, track, f"🎵 Tasdiq kutmoqda ({_pending_tracks().count()} ta)")
+    return True
+
+
+def _moderate_track(callback, uid, approve):
+    who = (callback.get("from") or {}).get("first_name") or "admin"
+    track = Track.objects.filter(uid=uid).first()
+    if not track:
+        return "Trek topilmadi (o'chirilgan bo'lishi mumkin)."
+    if track.status != "ready":
+        return "Trek hali yuklanib bo'lmagan."
+    track.moderation = "approved" if approve else "rejected"
+    track.save(update_fields=["moderation"])
+    when = timezone.localtime().strftime("%d.%m %H:%M")
+    note = f"✅ Tasdiqlandi — {who}, {when}" if approve else f"❌ Rad etildi — {who}, {when}"
+    _edit_decision(callback, note, _pending_tracks().count(), next_data="trk:next")
+    return "Tasdiqlandi. Musiqa bo'limida chiqadi." if approve else "Rad etildi."
+
+
+def _delete_track_and_report(chat_id, uid):
+    from .music_api import _delete_objects
+
+    track = Track.objects.filter(uid=uid).first()
+    if not track:
+        send_message(chat_id, "Trek allaqachon o'chirilgan.")
+        return
+    name = f"{track.artist} — {track.title}"
+    _delete_objects(track)
+    track.delete()
+    send_message(chat_id, f"🗑 O'chirildi: {name}")
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +874,8 @@ def status_text():
         f"⏳ Tasdiq kutmoqda: {counts['pending']}",
         f"⚙️ Testlardan o'tmoqda: {counts['processing']}",
         f"⚠️ Xato: {counts['errors']}",
+        f"🎵 Musiqa: {Track.objects.filter(status='ready', moderation='approved').count()} ta e'londa"
+        + (f", {_pending_tracks().count()} ta tasdiq kutmoqda" if _pending_tracks().exists() else ""),
         "",
         f"🎞 Video ishlov: {_processing_line()}",
         f"⏰ Avto server: {_schedule_line(sched)}",
@@ -785,7 +888,7 @@ def status_text():
 
 
 def status_view():
-    pending = _pending_ready().count()
+    pending = _pending_ready().count() + _pending_tracks().count()
     errors = Video.objects.filter(status="error").count()
     rows = []
     if pending:
@@ -1047,7 +1150,7 @@ HELP_TEXT = (
     "👋 Tomosha admin boti\n\n"
     "Pastdagi tugmalar bilan boshqaring:\n\n"
     f"{BTN_STATUS} — umumiy ko'rinish: joy, videolar, workerlar\n"
-    f"{BTN_PENDING} — yangi videolarni ko'rib, tasdiqlash yoki rad etish\n"
+    f"{BTN_PENDING} — yangi video va musiqalarni ko'rib, tasdiqlash yoki rad etish\n"
     f"{BTN_VIDEOS} — saralash, qidirish, qayta ishlash, o'chirish\n"
     f"{BTN_SERVERS} — PythonAnywhere joyi, yangi server ochish\n"
     f"{BTN_WORKERS} — video ishlovchi serverlar, token berish\n"
@@ -1334,6 +1437,33 @@ def handle_callback(callback):
             return
         if action in {"ok", "no"}:
             _answer(callback, _moderate(callback, arg, approve=action == "ok"))
+            return
+    if kind == "trk":
+        if action == "next":
+            _answer(callback)
+            if not _send_next_track(chat_id):
+                send_message(chat_id, "🎉 Hammasi ko'rib chiqildi — tasdiq kutayotgan musiqa qolmadi.")
+            return
+        if action in {"ok", "no"}:
+            _answer(callback, _moderate_track(callback, arg, approve=action == "ok"))
+            return
+        track = Track.objects.filter(uid=arg).first()
+        if not track:
+            _answer(callback, "Trek topilmadi.", alert=True)
+            return
+        if action == "ask":
+            _answer(callback)
+            send_message(
+                chat_id,
+                f"🗑 «{_short(track.artist, 60)} — {_short(track.title, 80)}» butunlay o'chirilsinmi?\n"
+                "Audio fayl ham o'chadi, qaytarib bo'lmaydi.",
+                {"inline_keyboard": [[_btn("Ha, o'chirish", f"trk:del:{track.uid}"), _btn("Bekor qilish", "vid:keep")]]},
+            )
+            return
+        if action == "del":
+            _answer(callback, "O'chirilmoqda…")
+            _close_prompt(callback, "🗑 O'chirilmoqda…")
+            _run_async(_delete_track_and_report, chat_id, track.uid)
             return
     if kind == "vid":
         if action == "keep":

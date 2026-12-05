@@ -14,9 +14,13 @@ from .models import (
     Account,
     AutoProvisionSettings,
     AutoReloadJob,
+    Category,
     CronJobAccount,
     NotificationSettings,
+    Playlist,
+    PlaylistItem,
     ProvisionJob,
+    Track,
     Video,
     Worker,
 )
@@ -502,3 +506,90 @@ class VideoAdmin(admin.ModelAdmin):
         # Avval nodelardagi fayllar o'chadi, aks holda ular egasiz qolib joy egallaydi.
         services.remove_from_nodes(obj)
         super().delete_model(request, obj)
+
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    """Ilovadagi kategoriyalar: tartibni, ko'rinishni va yuklashda tanlanishini shu yerdan boshqaring."""
+
+    list_display = ["__str__", "kind", "name_ru", "name_en", "order", "enabled", "show_on_home", "allow_upload", "items"]
+    list_editable = ["order", "enabled", "show_on_home", "allow_upload"]
+    list_filter = ["kind", "enabled"]
+    search_fields = ["name", "name_ru", "name_en"]
+    fields = ["kind", "name", "name_ru", "name_en", "icon", "order", "enabled", "show_on_home", "allow_upload"]
+
+    @admin.display(description="Kontent soni")
+    def items(self, obj):
+        if obj.kind == "music":
+            return Track.objects.filter(genre__iexact=obj.name).count()
+        return Video.objects.filter(category__iexact=obj.name).count()
+
+
+class PlaylistItemInline(admin.TabularInline):
+    model = PlaylistItem
+    extra = 0
+    raw_id_fields = ["video"]
+    fields = ["position", "video", "added_at"]
+    readonly_fields = ["added_at"]
+
+
+@admin.register(Playlist)
+class PlaylistAdmin(admin.ModelAdmin):
+    list_display = ["title", "owner", "visibility", "videos", "updated_at"]
+    list_filter = ["visibility"]
+    search_fields = ["title", "uid", "owner__first_name", "owner__email"]
+    raw_id_fields = ["owner"]
+    readonly_fields = ["uid", "created_at", "updated_at"]
+    inlines = [PlaylistItemInline]
+
+    @admin.display(description="Videolar")
+    def videos(self, obj):
+        return obj.items.count()
+
+
+@admin.register(Track)
+class TrackAdmin(admin.ModelAdmin):
+    list_display = ["title", "artist", "genre", "owner", "status", "moderation", "has_clip", "play_count", "created_at"]
+    list_filter = ["status", "moderation", "genre"]
+    list_editable = ["moderation"]
+    search_fields = ["title", "artist", "album", "uid"]
+    raw_id_fields = ["owner", "clip"]
+    readonly_fields = ["uid", "listen", "audio_size", "status", "play_count", "like_count", "created_at"]
+    fields = [
+        "uid", "listen", "title", "artist", "album", "genre", "duration_seconds", "clip", "owner",
+        "status", "moderation", "audio_size", "play_count", "like_count", "created_at",
+    ]
+    actions = ["approve", "reject"]
+
+    @admin.display(boolean=True, description="Klip")
+    def has_clip(self, obj):
+        return bool(obj.clip_id)
+
+    @admin.display(description="Tinglash")
+    def listen(self, obj):
+        if not obj.audio_key or obj.status != "ready" or not r2.enabled():
+            return "—"
+        return format_html('<audio controls preload="none" src="{}"></audio>', r2.presign_get(obj.audio_key, expires=3600))
+
+    @admin.action(description="✅ Tasdiqlash")
+    def approve(self, request, queryset):
+        updated = queryset.filter(status="ready").update(moderation="approved")
+        self.message_user(request, f"{updated} ta trek tasdiqlandi.")
+
+    @admin.action(description="❌ Rad etish")
+    def reject(self, request, queryset):
+        updated = queryset.update(moderation="rejected")
+        self.message_user(request, f"{updated} ta trek rad etildi.")
+
+    def delete_model(self, request, obj):
+        from .music_api import _delete_objects
+
+        _delete_objects(obj)
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        from .music_api import _delete_objects
+
+        for track in queryset:
+            _delete_objects(track)
+        super().delete_queryset(request, queryset)

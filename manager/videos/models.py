@@ -509,3 +509,122 @@ class AutoProvisionSettings(models.Model):
     def load(cls):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
+
+
+class Category(models.Model):
+    """Admin boshqaradigan kategoriya: bosh ekran chiplari, yuklash ro'yxati va musiqa janrlari.
+
+    Video/trekda kategoriya `name` (o'zbekcha nom) matni sifatida saqlanadi, shuning uchun
+    nomni o'zgartirsangiz eski videolar eski nom bilan qoladi.
+    """
+
+    KIND = [("video", "Video"), ("music", "Musiqa (janr)")]
+
+    name = models.CharField("Nomi (o'zbekcha)", max_length=100)
+    name_ru = models.CharField("Ruscha", max_length=100, blank=True)
+    name_en = models.CharField("Inglizcha", max_length=100, blank=True)
+    kind = models.CharField("Turi", max_length=10, choices=KIND, default="video")
+    icon = models.CharField(
+        "Belgi", max_length=40, blank=True, help_text="Ixtiyoriy emoji, masalan 🎬 yoki ⚽️."
+    )
+    order = models.PositiveIntegerField("Tartib", default=0, help_text="Kichigi oldinda turadi.")
+    enabled = models.BooleanField("Faol", default=True, help_text="O'chirilsa ilovada umuman ko'rinmaydi.")
+    show_on_home = models.BooleanField("Bosh ekranda", default=True)
+    allow_upload = models.BooleanField("Yuklashda tanlash mumkin", default=True)
+
+    class Meta:
+        ordering = ["kind", "order", "name"]
+        verbose_name = "Kategoriya"
+        verbose_name_plural = "Kategoriyalar"
+        constraints = [models.UniqueConstraint(fields=["kind", "name"], name="unique_category_name")]
+
+    def __str__(self):
+        return f"{self.icon} {self.name}".strip()
+
+
+class Playlist(models.Model):
+    VISIBILITY = [
+        ("public", "Ochiq"),
+        ("unlisted", "Havola orqali"),
+        ("private", "Faqat men"),
+    ]
+
+    uid = models.CharField(max_length=12, unique=True, default=new_uid, editable=False)
+    owner = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="playlists")
+    title = models.CharField(max_length=120)
+    description = models.TextField(blank=True)
+    visibility = models.CharField(max_length=10, choices=VISIBILITY, default="public")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        verbose_name = "Playlist"
+        verbose_name_plural = "Playlistlar"
+
+    def __str__(self):
+        return self.title
+
+
+class PlaylistItem(models.Model):
+    playlist = models.ForeignKey(Playlist, on_delete=models.CASCADE, related_name="items")
+    video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="playlist_items")
+    position = models.PositiveIntegerField(default=0)
+    added_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["position", "added_at"]
+        constraints = [models.UniqueConstraint(fields=["playlist", "video"], name="unique_playlist_video")]
+
+
+class Track(models.Model):
+    """Musiqa treki: audio fayl va muqova R2'da, ilova ularni muddatli havola bilan o'qiydi."""
+
+    STATUS = [("new", "Yuklanmoqda"), ("ready", "Tayyor")]
+    MODERATION = [
+        ("pending", "Tasdiq kutilmoqda"),
+        ("approved", "Tasdiqlangan"),
+        ("rejected", "Rad etilgan"),
+    ]
+
+    uid = models.CharField(max_length=12, unique=True, default=new_uid, editable=False)
+    owner = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="tracks")
+    title = models.CharField(max_length=200)
+    artist = models.CharField(max_length=120)
+    album = models.CharField(max_length=120, blank=True)
+    genre = models.CharField(max_length=100, blank=True)
+    duration_seconds = models.FloatField(null=True, blank=True)
+    clip = models.ForeignKey(
+        Video,
+        verbose_name="Klip (video)",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="clip_tracks",
+    )
+    audio_key = models.CharField(max_length=500, editable=False)
+    audio_size = models.PositiveBigIntegerField(default=0, editable=False)
+    cover_key = models.CharField(max_length=500, blank=True, editable=False)
+    status = models.CharField(max_length=10, choices=STATUS, default="new", editable=False)
+    moderation = models.CharField("Moderatsiya", max_length=10, choices=MODERATION, default="pending")
+    play_count = models.PositiveIntegerField(default=0, editable=False)
+    like_count = models.PositiveIntegerField(default=0, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Trek"
+        verbose_name_plural = "Musiqa (treklar)"
+
+    def __str__(self):
+        return f"{self.artist} — {self.title}"
+
+
+class TrackLike(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="track_likes")
+    track = models.ForeignKey(Track, on_delete=models.CASCADE, related_name="likes")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [models.UniqueConstraint(fields=["user", "track"], name="unique_track_like")]
