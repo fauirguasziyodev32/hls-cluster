@@ -187,6 +187,14 @@ def split(video):
     codec, note = codec_args(src, seconds, force=video.transcode)
     video.log = note
 
+    segments = _ffmpeg_segments(video, src, out, seconds, codec)
+    with transaction.atomic():
+        video.segments.all().delete()
+        Segment.objects.bulk_create(segments)
+
+
+def _ffmpeg_segments(video, src, out, seconds, codec):
+    """ffmpeg'ni ishga tushirib, [out] ga .ts fayllar yozadi; saqlanmagan Segment'lar ro'yxatini qaytaradi."""
     cmd = [
         settings.FFMPEG_BIN, "-y", "-loglevel", "error", "-i", src,
         "-map", "0:v:0", "-map", "0:a:0?", *codec,
@@ -212,10 +220,32 @@ def split(video):
             duration = None
     if not segments:
         raise ProcessError("ffmpeg hech qanday segment chiqarmadi")
+    return segments
 
-    with transaction.atomic():
-        video.segments.all().delete()
-        Segment.objects.bulk_create(segments)
+
+def resplit_keeping_progress(video):
+    """Server qayta ishga tushib, lokal segment fayllari yo'qolganda: videoni xuddi shu
+    sozlamalar bilan qayta bo'lib, yuklanmagan segment fayllarini tiklaydi.
+
+    Yangi bo'linish bazadagi bilan bir xil bo'lsa (fayl nomlari va davomiyliklar), allaqachon
+    yuklangan segmentlar qayta yuklanmaydi va True qaytadi. Mos kelmasa — False (boshidan).
+    """
+    src = resolve_source(video)
+    out = workdir(video)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    seconds = settings.HLS_SEGMENT_SECONDS
+    codec, _ = codec_args(src, seconds, force=video.transcode)
+    fresh = _ffmpeg_segments(video, src, out, seconds, codec)
+    existing = list(video.segments.order_by("index"))
+    if len(fresh) != len(existing) or any(
+        a.filename != b.filename or abs(a.duration - b.duration) > 0.01 for a, b in zip(fresh, existing)
+    ):
+        return False
+    for new, old in zip(fresh, existing):
+        if not old.uploaded and new.size != old.size:
+            Segment.objects.filter(pk=old.pk).update(size=new.size)
+    return True
 
 
 def generate_thumbnail(video, source=None, seek=None):
@@ -475,10 +505,14 @@ def process_video(video_id):
     video.status, video.log = "processing", ""
     video.save(update_fields=["status", "log"])
     try:
-        resumable = video.segments.exists() and all(
+        has_segments = video.segments.exists()
+        resumable = has_segments and all(
             (workdir(video) / name).is_file()
             for name in video.segments.filter(uploaded=False).values_list("filename", flat=True)
         )
+        # Lokal fayllar yo'qolgan (server qayta ishga tushgan): qayta bo'lib, yuklanganlarini saqlaymiz.
+        if not resumable and has_segments and resplit_keeping_progress(video):
+            resumable = True
         if not resumable:
             remove_from_nodes(video)
             split(video)
@@ -540,6 +574,46 @@ def process_in_background(video_id):
 
     threading.Thread(target=run, daemon=True).start()
     return True
+
+
+_orphans_checked = False
+
+
+def resume_orphaned():
+    """Bazada "processing", lekin shu jarayonda ishlamayotgan videolarni qayta boshlaydi."""
+    started = []
+    for pk in Video.objects.filter(status="processing").values_list("pk", flat=True):
+        if process_in_background(pk):
+            print(f"Qolib ketgan video #{pk} qayta ishlanmoqda")
+            started.append(pk)
+    return started
+
+
+def resume_orphaned_in_background(delay=20):
+    """Jarayon boshida bir marta: "processing" holatida qolib ketgan videolarni davom ettiradi.
+
+    Fon ishlov veb-jarayon ichida yuradi; deploy yoki qayta ishga tushish uni o'ldiradi va
+    video abadiy "processing" bo'lib qoladi. Bitta worker (render.yaml) bo'lgani uchun shu
+    paytda bazada "processing" turgan, lekin bu jarayonda ishlamayotgan video — yetim.
+    """
+    global _orphans_checked
+    with _running_lock:
+        if _orphans_checked:
+            return
+        _orphans_checked = True
+    if not settings.PROCESSING_ENABLED:
+        return
+
+    def run():
+        time.sleep(delay)
+        try:
+            resume_orphaned()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            close_old_connections()
+
+    threading.Thread(target=run, name="resume-orphans", daemon=True).start()
 
 
 def _tool_available(binary):

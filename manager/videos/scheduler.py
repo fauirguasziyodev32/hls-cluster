@@ -9,6 +9,7 @@ Eslatma: Render free tarifida xizmat so'rovsiz qolsa uxlaydi va jadval ham to'xt
 cron-job.org /healthz'ni muntazam chaqirib turishi kerak (hozir shunday sozlangan).
 """
 import logging
+import sys
 import threading
 import time
 import traceback
@@ -96,6 +97,10 @@ class SchedulerMiddleware:
 
     def __call__(self, request):
         ensure_started()
+        if "test" not in sys.argv:
+            from . import services
+
+            services.resume_orphaned_in_background()
         try:
             from . import telegram_bot
 

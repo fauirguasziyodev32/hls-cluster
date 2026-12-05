@@ -1883,3 +1883,69 @@ class AdminBotTests(TestCase):
         telegram_bot.handle_message(MagicMock(), {**msg, "text": "/addcron zzzzzzzzzzzzzz"})
         self.assertEqual(CronJobAccount.objects.count(), 1)
         self.assertIn("qabul qilmadi", mock_send.call_args.args[1])
+
+
+class ResumeAfterRestartTests(TestCase):
+    """Deploy/qayta ishga tushishda o'lgan fon ishlov avtomatik davom etadi."""
+
+    def setUp(self):
+        self.video = Video.objects.create(title="Uzun video", status="processing", source_key="uploads/x.mp4")
+        for i in range(3):
+            Segment.objects.create(
+                video=self.video, index=i, filename=f"seg_{i:05d}.ts", duration=10, size=100, uploaded=i < 2
+            )
+
+    def tearDown(self):
+        services._orphans_checked = False
+
+    def test_orphaned_processing_video_is_restarted(self):
+        Video.objects.create(title="Tayyor", status="ready")
+        with patch.object(services, "process_in_background", return_value=True) as start:
+            self.assertEqual(services.resume_orphaned(), [self.video.pk])
+        start.assert_called_once_with(self.video.pk)
+
+    def test_orphan_check_runs_once_per_process(self):
+        services._orphans_checked = False
+        with patch.object(services.threading, "Thread") as thread:
+            services.resume_orphaned_in_background(delay=0)
+            services.resume_orphaned_in_background(delay=0)
+        thread.assert_called_once()
+
+    def test_lost_workdir_keeps_uploaded_segments(self):
+        with (
+            patch.object(services, "resplit_keeping_progress", return_value=True) as resplit,
+            patch.object(services, "remove_from_nodes") as remove,
+            patch.object(services, "split") as split,
+            patch.object(services, "generate_thumbnail"),
+            patch.object(services, "allocate"),
+            patch.object(services, "upload") as upload,
+            patch.object(services, "_notify_admins"),
+        ):
+            services.process_video(self.video.pk)
+        resplit.assert_called_once()
+        remove.assert_not_called()
+        split.assert_not_called()
+        upload.assert_called_once()
+        self.assertEqual(self.video.segments.filter(uploaded=True).count(), 2)
+
+    def test_mismatched_resplit_starts_over(self):
+        fresh = [
+            Segment(video=self.video, index=i, filename=f"seg_{i:05d}.ts", duration=9.5, size=100) for i in range(3)
+        ]
+        with (
+            patch.object(services, "resolve_source", return_value="src"),
+            patch.object(services, "codec_args", return_value=([], "")),
+            patch.object(services, "_ffmpeg_segments", return_value=fresh),
+        ):
+            self.assertFalse(services.resplit_keeping_progress(self.video))
+        fresh_same = [
+            Segment(video=self.video, index=i, filename=f"seg_{i:05d}.ts", duration=10, size=120) for i in range(3)
+        ]
+        with (
+            patch.object(services, "resolve_source", return_value="src"),
+            patch.object(services, "codec_args", return_value=([], "")),
+            patch.object(services, "_ffmpeg_segments", return_value=fresh_same),
+        ):
+            self.assertTrue(services.resplit_keeping_progress(self.video))
+        sizes = list(self.video.segments.order_by("index").values_list("size", flat=True))
+        self.assertEqual(sizes, [100, 100, 120])  # faqat yuklanmagani yangilanadi
