@@ -21,6 +21,7 @@ from videos.models import (
     Video,
     VideoLike,
     WatchHistory,
+    Worker,
 )
 
 
@@ -1883,6 +1884,140 @@ class AdminBotTests(TestCase):
         telegram_bot.handle_message(MagicMock(), {**msg, "text": "/addcron zzzzzzzzzzzzzz"})
         self.assertEqual(CronJobAccount.objects.count(), 1)
         self.assertIn("qabul qilmadi", mock_send.call_args.args[1])
+
+
+class AdminBotFlowTests(TestCase):
+    """Qulay boshqaruv: bo'limlar joyida almashadi, bot kerakli qiymatni o'zi so'raydi."""
+
+    ADMIN = 777
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        config = NotificationSettings.load()
+        config.admin_ids = str(self.ADMIN)
+        config.save()
+
+    def _msg(self, text, message_id=1):
+        return {"message_id": message_id, "from": {"id": self.ADMIN}, "chat": {"id": self.ADMIN, "type": "private"}, "text": text}
+
+    def _callback(self, data, message=None):
+        return {
+            "id": "cb",
+            "from": {"id": self.ADMIN, "first_name": "Ali"},
+            "data": data,
+            "message": message or {"message_id": 5, "chat": {"id": self.ADMIN}, "text": "eski"},
+        }
+
+    @patch("videos.telegram_bot.send_message")
+    def test_menu_buttons_open_sections(self, mock_send):
+        from videos import telegram_bot
+
+        telegram_bot.handle_message(MagicMock(), self._msg(telegram_bot.BTN_WORKERS))
+        self.assertIn("Workerlar", mock_send.call_args.args[1])
+        telegram_bot.handle_message(MagicMock(), self._msg("⏳ Tasdiq kutayotganlar"))  # eski tugma
+        self.assertIn("Tasdiq kutayotgan video yo'q", mock_send.call_args.args[1])
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    def test_new_worker_is_asked_by_name_and_token_sent_once(self, mock_api, mock_send):
+        from videos import telegram_bot
+
+        telegram_bot.handle_callback(self._callback("ask:worker"))
+        self.assertIn("nomini yuboring", mock_send.call_args.args[1])
+
+        telegram_bot.handle_message(MagicMock(), self._msg("bad name!"))
+        self.assertIn("2–40 belgi", mock_send.call_args.args[1])
+        self.assertFalse(Worker.objects.exists())
+
+        telegram_bot.handle_message(MagicMock(), self._msg("ali-render"))
+        worker = Worker.objects.get()
+        token_call = next(c for c in mock_send.call_args_list if c.kwargs.get("parse_mode") == "HTML")
+        token = token_call.args[1].split("<code>")[1].split("</code>")[0]
+        self.assertEqual(Worker.hash_token(token), worker.token_hash)
+
+        # So'rov tugadi: keyingi matn yana worker yaratmaydi.
+        telegram_bot.handle_message(MagicMock(), self._msg("boshqa"))
+        self.assertEqual(Worker.objects.count(), 1)
+
+    @patch("videos.telegram_bot._api_request")
+    def test_worker_toggle_and_rotate(self, mock_api):
+        from videos import telegram_bot
+
+        worker, old = Worker.create_with_token("w1")
+        telegram_bot.handle_callback(self._callback(f"wk:tog:{worker.pk}"))
+        worker.refresh_from_db()
+        self.assertFalse(worker.enabled)
+        self.assertIn("editMessageText", [c.args[0] for c in mock_api.call_args_list])
+
+        old_hash = worker.token_hash
+        with patch("videos.telegram_bot.send_message") as mock_send:
+            telegram_bot.handle_callback(self._callback(f"wk:rotok:{worker.pk}"))
+        worker.refresh_from_db()
+        self.assertNotEqual(worker.token_hash, old_hash)
+        self.assertEqual(mock_send.call_args.kwargs.get("parse_mode"), "HTML")
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    @patch("videos.cronjob_service.list_remote_jobs", return_value=[])
+    def test_cron_key_is_asked_and_message_deleted(self, mock_list, mock_api, mock_send):
+        from videos import telegram_bot
+
+        telegram_bot.handle_callback(self._callback("ask:cron"))
+        telegram_bot.handle_message(MagicMock(), self._msg("abcdefghijklmnop Zaxira", message_id=42))
+        acc = CronJobAccount.objects.get()
+        self.assertEqual((acc.api_key, acc.name), ("abcdefghijklmnop", "Zaxira"))
+        mock_api.assert_any_call("deleteMessage", {"chat_id": self.ADMIN, "message_id": 42})
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    def test_cancel_stops_waiting(self, mock_api, mock_send):
+        from videos import telegram_bot
+
+        telegram_bot.handle_callback(self._callback("ask:interval"))
+        telegram_bot.handle_message(MagicMock(), self._msg("/cancel"))
+        telegram_bot.handle_message(MagicMock(), self._msg("5"))
+        self.assertNotEqual(AutoProvisionSettings.load().interval_hours, 5)
+        self.assertIn("tugmalardan", mock_send.call_args.args[1])
+
+    def test_videos_view_filters_and_pages(self):
+        from videos import telegram_bot
+
+        for i in range(10):
+            Video.objects.create(title=f"V{i}", status="error" if i < 2 else "ready", moderation="approved")
+        text, markup = telegram_bot.videos_view("err", 0)
+        self.assertIn("Xato (2 ta)", text)
+        text, markup = telegram_bot.videos_view("all", 1)
+        self.assertIn("2/2", [b["text"] for row in markup["inline_keyboard"] for b in row])
+        self.assertIn("9. ", text)
+
+    @patch("videos.telegram_bot.send_message")
+    @patch("videos.telegram_bot._api_request")
+    def test_moderation_offers_next_and_sends_it(self, mock_api, mock_send):
+        from videos import telegram_bot
+
+        first = Video.objects.create(title="A", status="ready", moderation="pending")
+        Video.objects.create(title="B", status="ready", moderation="pending")
+        telegram_bot.handle_callback(self._callback(f"mod:ok:{first.uid}"))
+        edit = next(c for c in mock_api.call_args_list if c.args[0] == "editMessageText")
+        buttons = [b.get("callback_data") for row in edit.args[1]["reply_markup"]["inline_keyboard"] for b in row]
+        self.assertIn("mod:next", buttons)
+
+        telegram_bot.handle_callback(self._callback("mod:next"))
+        self.assertIn("B", mock_send.call_args.args[1])
+
+    @patch("videos.telegram_bot._api_request")
+    @patch("videos.services.process_in_background")
+    def test_retry_only_for_failed_video(self, mock_process, mock_api):
+        from videos import telegram_bot
+
+        ok = Video.objects.create(title="ok", status="ready")
+        telegram_bot.handle_callback(self._callback(f"vid:retry:{ok.uid}"))
+        mock_process.assert_not_called()
+        bad = Video.objects.create(title="bad", status="error")
+        telegram_bot.handle_callback(self._callback(f"vid:retry:{bad.uid}"))
+        mock_process.assert_called_once_with(bad.pk)
 
 
 class ResumeAfterRestartTests(TestCase):

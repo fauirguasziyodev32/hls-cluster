@@ -4,10 +4,17 @@ Imkoniyatlar (faqat admin uchun — ID'lar admin paneldagi Telegram sozlamalarid
 - ilovadan yuklangan videolarni preview bilan tasdiqlash / rad etish / o'chirish;
 - serverlar soni va bo'sh joy, yangi server ochish, avto-jadvalni sozlash;
 - cron-job.org akkaunt (API key) qo'shish;
+- workerlar (video ishlovchi tashqi serverlar): holat, token berish, to'xtatish;
 - botga video yuborib yuklash.
+
+Boshqaruv: pastki menyu tugmalari + har bo'limdagi inline tugmalar (xabar joyida
+almashadi). Kalit, raqam yoki nom kerak bo'lsa bot o'zi so'raydi (/cancel — bekor).
 """
+import html
 import json
 import logging
+import re
+import secrets
 import tempfile
 import threading
 from datetime import timedelta
@@ -17,6 +24,7 @@ from urllib.parse import urlparse
 import requests
 from django.conf import settings
 from django.core import signing
+from django.core.cache import cache
 from django.core.files import File
 from django.db import close_old_connections
 from django.db.models import Count, Q, Sum
@@ -32,6 +40,7 @@ from .models import (
     ProvisionJob,
     Segment,
     Video,
+    Worker,
 )
 
 log = logging.getLogger(__name__)
@@ -65,8 +74,10 @@ def _api_request(method, payload, files=None):
     return data["result"]
 
 
-def send_message(chat_id, text, reply_markup=None):
+def send_message(chat_id, text, reply_markup=None, parse_mode=None):
     payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     if reply_markup:
         payload["reply_markup"] = reply_markup
     return _api_request("sendMessage", payload)
@@ -142,40 +153,55 @@ def save_telegram_video(message):
     return video
 
 
-
-
 # ---------------------------------------------------------------------------
 # Umumiy yordamchilar
 # ---------------------------------------------------------------------------
 
 BTN_STATUS = "📊 Holat"
-BTN_SERVERS = "🖥 Serverlar"
-BTN_PENDING = "⏳ Tasdiq kutayotganlar"
+BTN_PENDING = "✅ Tasdiqlash"
 BTN_VIDEOS = "🎬 Videolar"
-BTN_NEW_SERVER = "➕ Yangi server"
-BTN_SCHEDULE = "⏰ Jadval"
-BTN_CRON = "🔑 Cronjob akkauntlar"
+BTN_SERVERS = "🖥 Serverlar"
+BTN_WORKERS = "⚙️ Workerlar"
+BTN_SETTINGS = "🛠 Sozlamalar"
+BTN_HELP = "❓ Yordam"
 
 MAIN_KEYBOARD = {
     "keyboard": [
-        [{"text": BTN_STATUS}, {"text": BTN_SERVERS}],
-        [{"text": BTN_PENDING}, {"text": BTN_VIDEOS}],
-        [{"text": BTN_NEW_SERVER}, {"text": BTN_SCHEDULE}],
-        [{"text": BTN_CRON}],
+        [{"text": BTN_STATUS}, {"text": BTN_PENDING}],
+        [{"text": BTN_VIDEOS}, {"text": BTN_SERVERS}],
+        [{"text": BTN_WORKERS}, {"text": BTN_SETTINGS}],
+        [{"text": BTN_HELP}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
+    "input_field_placeholder": "Bo'limni tanlang yoki video yuboring",
+}
+
+# Pastki tugmalar → buyruqlar. Eski tugmalar ham ishlayversin (Telegram ularni eslab qoladi).
+BUTTON_COMMANDS = {
+    BTN_STATUS: "/status",
+    BTN_PENDING: "/pending",
+    BTN_VIDEOS: "/videos",
+    BTN_SERVERS: "/servers",
+    BTN_WORKERS: "/workers",
+    BTN_SETTINGS: "/settings",
+    BTN_HELP: "/help",
+    "🖥 Serverlar": "/servers",
+    "⏳ Tasdiq kutayotganlar": "/pending",
+    "➕ Yangi server": "/newserver",
+    "⏰ Jadval": "/schedule",
+    "🔑 Cronjob akkauntlar": "/cron",
 }
 
 BOT_COMMANDS = [
-    ("status", "Serverlar, joy va videolar holati"),
-    ("servers", "Serverlar ro'yxati"),
+    ("menu", "Bosh menyu va yordam"),
+    ("status", "Umumiy holat"),
     ("pending", "Tasdiq kutayotgan videolar"),
-    ("videos", "So'nggi videolar (o'chirish)"),
-    ("newserver", "Yangi server ochish"),
-    ("schedule", "Avto server yaratish jadvali"),
-    ("cron", "Cronjob akkauntlar"),
-    ("addcron", "Cronjob API key qo'shish: /addcron KEY [nom]"),
+    ("videos", "Videolar: saralash, qidirish, o'chirish"),
+    ("servers", "Serverlar va bo'sh joy"),
+    ("workers", "Video ishlovchi workerlar"),
+    ("settings", "Jadval va cron-job.org kalitlari"),
+    ("cancel", "Joriy amalni bekor qilish"),
     ("id", "Telegram ID'ingiz"),
 ]
 
@@ -224,6 +250,14 @@ def _fmt_duration(seconds):
 def _short(text, limit):
     text = (text or "").strip()
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _btn(text, data):
+    return {"text": text, "callback_data": data}
+
+
+def _back(target="nav:status", text="⬅️ Orqaga"):
+    return [_btn(text, target)]
 
 
 def public_base():
@@ -311,9 +345,74 @@ def _run_async(fn, *args):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _show(chat_id, view, callback=None, prefix=""):
+    """Bo'limni ko'rsatadi: tugma bosilgan bo'lsa — o'sha xabarni almashtiradi (chat to'lib ketmaydi)."""
+    text, markup = view
+    text = prefix + text
+    message = (callback or {}).get("message") or {}
+    if callback and "text" in message and message.get("message_id"):
+        payload = {"chat_id": chat_id, "message_id": message["message_id"], "text": text}
+        payload["reply_markup"] = markup or {"inline_keyboard": []}
+        try:
+            _api_request("editMessageText", payload)
+            return
+        except TelegramBotError as exc:
+            if "not modified" in str(exc):
+                return
+    send_message(chat_id, text, markup)
+
+
+# ---------------------------------------------------------------------------
+# Bot javob kutayotgan holat (masalan: "API kalitni yuboring")
+# ---------------------------------------------------------------------------
+
+AWAIT_TTL = 15 * 60
+ASK_TEXT = {
+    "interval": "⏰ Necha soatda bir yangi server ochilsin?\nRaqam yuboring (1–720), masalan: 5",
+    "cron": (
+        "🔑 cron-job.org API kalitini yuboring.\n\n"
+        "Qayerdan olinadi: cron-job.org → Settings → API keys → Create.\n"
+        "Kalitdan keyin bo'sh joy qoldirib nom ham yozsangiz bo'ladi.\n"
+        "Xavfsizlik uchun xabaringizni darhol o'chirib yuboraman."
+    ),
+    "worker": (
+        "⚙️ Yangi worker nomini yuboring.\n"
+        "Masalan: ali-render (lotin harflari, raqam, - yoki _)."
+    ),
+    "search": "🔎 Video nomidan so'z yoki video ID'sini yuboring.",
+}
+CANCEL_MARKUP = {"inline_keyboard": [[_btn("✖️ Bekor qilish", "ask:cancel")]]}
+
+
+def _await_key(chat_id):
+    return f"tgbot:await:{chat_id}"
+
+
+def _ask(chat_id, kind, error=""):
+    cache.set(_await_key(chat_id), kind, AWAIT_TTL)
+    send_message(chat_id, (f"⚠️ {error}\n\n" if error else "") + ASK_TEXT[kind], CANCEL_MARKUP)
+
+
+def _awaiting(chat_id):
+    return cache.get(_await_key(chat_id))
+
+
+def _stop_waiting(chat_id):
+    cache.delete(_await_key(chat_id))
+
+
 # ---------------------------------------------------------------------------
 # Video tasdiqlash (moderatsiya)
 # ---------------------------------------------------------------------------
+
+
+def _video_state(video):
+    state = video.get_status_display()
+    if video.status == "ready" and video.moderation != "approved":
+        state = video.get_moderation_display()
+    elif video.status == "processing":
+        state += f" {video.progress()}"
+    return state
 
 
 def _video_caption(video, header):
@@ -330,8 +429,15 @@ def _video_caption(video, header):
         lines.append(f"📂 {video.category}")
     if video.description:
         lines.append(f"📝 {_short(video.description, 300)}")
+    lines.append(f"📌 Holat: {_video_state(video)}")
+    if video.status == "error" and video.log:
+        lines.append(f"⚠️ {_short(video.log.strip().splitlines()[-1], 200)}")
     lines.append(f"🆔 {video.uid}")
     return "\n".join(lines)
+
+
+def _pending_ready():
+    return Video.objects.filter(moderation="pending", status="ready")
 
 
 def _moderation_keyboard(video, decided=False):
@@ -340,13 +446,14 @@ def _moderation_keyboard(video, decided=False):
     if url:
         rows.append([{"text": "▶️ Ko'rish (preview)", "url": url}])
     if not decided:
-        rows.append(
-            [
-                {"text": "✅ Tasdiqlash", "callback_data": f"mod:ok:{video.uid}"},
-                {"text": "❌ Rad etish", "callback_data": f"mod:no:{video.uid}"},
-            ]
-        )
-    rows.append([{"text": "🗑 O'chirish", "callback_data": f"vid:ask:{video.uid}"}])
+        rows.append([_btn("✅ Tasdiqlash", f"mod:ok:{video.uid}"), _btn("❌ Rad etish", f"mod:no:{video.uid}")])
+    elif video.status == "ready" and video.moderation == "rejected":
+        rows.append([_btn("↩️ Baribir tasdiqlash", f"mod:ok:{video.uid}")])
+    elif video.status == "ready" and video.moderation == "approved":
+        rows.append([_btn("🙈 Lentadan olib tashlash", f"mod:no:{video.uid}")])
+    if video.status == "error":
+        rows.append([_btn("🔁 Qayta ishlash", f"vid:retry:{video.uid}")])
+    rows.append([_btn("🗑 O'chirish", f"vid:ask:{video.uid}")])
     return {"inline_keyboard": rows}
 
 
@@ -369,7 +476,8 @@ def _thumbnail_bytes(video):
 
 def send_video_card(chat_id, video, header):
     caption = _video_caption(video, header)
-    markup = _moderation_keyboard(video, decided=video.moderation != "pending")
+    decided = not (video.status == "ready" and video.moderation == "pending")
+    markup = _moderation_keyboard(video, decided=decided)
     photo = _thumbnail_bytes(video)
     if photo:
         _api_request(
@@ -417,29 +525,37 @@ def notify_upload_started(video):
 def notify_processing_failed(video):
     if not enabled() or not video.owner_id:
         return
+    markup = {
+        "inline_keyboard": [
+            [_btn("🔁 Qayta ishlash", f"vid:retry:{video.uid}"), _btn("🗑 O'chirish", f"vid:ask:{video.uid}")]
+        ]
+    }
     for chat_id in admin_ids():
         try:
             send_message(
                 chat_id,
                 f"⚠️ Video ishlanmadi: {_short(video.title, 120)} ({video.uid})\n{_short(video.log, 500)}",
+                markup,
             )
         except TelegramBotError:
             pass
 
 
-def _edit_decision(callback, note):
-    """Tasdiq kartasiga natijani yozadi va tugmalarni yangilaydi."""
+def _edit_decision(callback, note, remaining=0):
+    """Tasdiq kartasiga natijani yozadi; navbatda yana video bo'lsa — "Keyingisi" tugmasi."""
     message = callback.get("message") or {}
     chat_id = (message.get("chat") or {}).get("id")
     message_id = message.get("message_id")
     if not chat_id or not message_id:
         return
-    markup = (message.get("reply_markup") or {"inline_keyboard": []})
+    markup = message.get("reply_markup") or {"inline_keyboard": []}
     rows = [
         row
         for row in markup.get("inline_keyboard", [])
         if not any((b.get("callback_data") or "").startswith("mod:") for b in row)
     ]
+    if remaining:
+        rows.append([_btn(f"➡️ Keyingisi ({remaining} ta qoldi)", "mod:next")])
     if "photo" in message:
         caption = (message.get("caption") or "") + f"\n\n{note}"
         payload = {"chat_id": chat_id, "message_id": message_id, "caption": caption[:1024]}
@@ -464,16 +580,46 @@ def _moderate(callback, uid, approve):
     video.moderation = "approved" if approve else "rejected"
     video.save(update_fields=["moderation"])
     when = timezone.localtime().strftime("%d.%m %H:%M")
+    remaining = _pending_ready().count()
     if approve:
-        _edit_decision(callback, f"✅ Tasdiqlandi — {who}, {when}")
+        _edit_decision(callback, f"✅ Tasdiqlandi — {who}, {when}", remaining)
         return "Tasdiqlandi. Video lentada chiqadi."
-    _edit_decision(callback, f"❌ Rad etildi — {who}, {when}")
+    _edit_decision(callback, f"❌ Rad etildi — {who}, {when}", remaining)
     return "Rad etildi. Video lentada ko'rinmaydi."
 
 
+def _send_next_pending(chat_id):
+    video = _pending_ready().select_related("owner").order_by("created_at").first()
+    if not video:
+        return False
+    left = _pending_ready().count()
+    send_video_card(chat_id, video, f"⏳ Tasdiq kutmoqda ({left} ta)")
+    return True
+
+
+def _send_pending(chat_id):
+    """Navbatdagi birinchi videoni ko'rsatadi; qolganlari "Keyingisi" tugmasi bilan."""
+    waiting = Video.objects.filter(moderation="pending").exclude(status__in=["ready", "error"]).count()
+    if not _send_next_pending(chat_id):
+        note = f"\n⚙️ {waiting} ta video hali testlardan o'tmoqda — tayyor bo'lgach o'zim yuboraman." if waiting else ""
+        send_message(chat_id, "✅ Tasdiq kutayotgan video yo'q." + note)
+        return
+    if waiting:
+        send_message(chat_id, f"⚙️ Yana {waiting} ta video testlardan o'tmoqda.")
+
+
 # ---------------------------------------------------------------------------
-# Videolarni o'chirish
+# Videolar: ro'yxat, qidiruv, o'chirish
 # ---------------------------------------------------------------------------
+
+PAGE_SIZE = 8
+VIDEO_FILTERS = {
+    "all": ("Hammasi", Q()),
+    "wait": ("Tasdiq kutmoqda", Q(status="ready", moderation="pending")),
+    "work": ("Ishlanmoqda", Q(status__in=["new", "processing"])),
+    "err": ("Xato", Q(status="error")),
+    "live": ("E'londa", Q(status="ready", moderation="approved")),
+}
 
 
 def delete_video(video):
@@ -497,29 +643,83 @@ def _delete_and_report(chat_id, uid):
     send_message(chat_id, f"🗑 O'chirildi: {title}")
 
 
-def videos_text(request=None):
-    videos = list(Video.objects.select_related("owner").order_by("-created_at")[:10])
-    if not videos:
-        return "Hali video yuklanmagan.", None
-    lines = ["🎬 So'nggi videolar:"]
-    rows = []
-    for i, video in enumerate(videos, 1):
-        state = video.get_status_display()
-        if video.status == "ready" and video.moderation != "approved":
-            state = video.get_moderation_display()
-        elif video.status == "processing":
-            state += f" {video.progress()}"
-        lines.append(f"{i}. {_short(video.title, 60)} — {state}")
+def _video_rows(videos, start=1):
+    lines, rows = [], []
+    for i, video in enumerate(videos, start):
+        lines.append(f"{i}. {_short(video.title, 50)} — {_video_state(video)}")
         rows.append([
-            {"text": f"{i}. 👁 Ko'rish", "callback_data": f"vid:card:{video.uid}"},
-            {"text": f"{i}. 🗑 O'chirish", "callback_data": f"vid:ask:{video.uid}"},
+            _btn(f"{i}. {_short(video.title, 26)}", f"vid:card:{video.uid}"),
+            _btn("🗑", f"vid:ask:{video.uid}"),
         ])
-    lines.append("\nO'chirish uchun tugmani bosing yoki /delete UID yuboring.")
+    return lines, rows
+
+
+def videos_view(flt="all", page=0):
+    if flt not in VIDEO_FILTERS:
+        flt = "all"
+    label, query = VIDEO_FILTERS[flt]
+    qs = Video.objects.select_related("owner").filter(query).order_by("-created_at")
+    total = qs.count()
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(page, 0), pages - 1)
+    videos = list(qs[page * PAGE_SIZE : (page + 1) * PAGE_SIZE])
+
+    chips = [
+        _btn(("• " if key == flt else "") + name, f"nav:videos:{key}:0")
+        for key, (name, _) in VIDEO_FILTERS.items()
+    ]
+    rows = [chips[:3], chips[3:]]
+    lines = [f"🎬 Videolar — {label} ({total} ta)", ""]
+    if videos:
+        video_lines, video_rows = _video_rows(videos, page * PAGE_SIZE + 1)
+        lines += video_lines
+        rows += video_rows
+        lines.append("\nVideoni bosing — karta ochiladi (tasdiqlash, preview, o'chirish).")
+    else:
+        lines.append("Bu bo'limda video yo'q.")
+    if pages > 1:
+        rows.append([
+            _btn("◀️", f"nav:videos:{flt}:{page - 1}" if page else "nav:noop"),
+            _btn(f"{page + 1}/{pages}", "nav:noop"),
+            _btn("▶️", f"nav:videos:{flt}:{page + 1}" if page + 1 < pages else "nav:noop"),
+        ])
+    rows.append([_btn("🔎 Qidirish", "ask:search"), _btn("🔄 Yangilash", f"nav:videos:{flt}:{page}")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
+def videos_text(request=None):
+    """Eski nom: so'nggi videolar (birinchi sahifa)."""
+    return videos_view("all", 0)
+
+
+def search_view(query):
+    query = query.strip()[:100]
+    videos = list(
+        Video.objects.select_related("owner")
+        .filter(Q(title__icontains=query) | Q(uid=query))
+        .order_by("-created_at")[:10]
+    )
+    if not videos:
+        return f"🔎 «{query}» bo'yicha hech narsa topilmadi.", {
+            "inline_keyboard": [[_btn("🔎 Qayta qidirish", "ask:search")], _back("nav:videos:all:0")]
+        }
+    lines, rows = _video_rows(videos)
+    rows.append([_btn("🔎 Qayta qidirish", "ask:search")])
+    rows.append(_back("nav:videos:all:0", "⬅️ Videolar"))
+    return "\n".join([f"🔎 «{query}» — {len(videos)} ta", ""] + lines), {"inline_keyboard": rows}
+
+
+def _ask_delete(chat_id, video):
+    send_message(
+        chat_id,
+        f"🗑 «{_short(video.title, 100)}» videosini butunlay o'chiraymi?\n"
+        "Serverlardagi fayllar ham o'chadi, qaytarib bo'lmaydi.",
+        {"inline_keyboard": [[_btn("Ha, o'chirish", f"vid:del:{video.uid}"), _btn("Bekor qilish", "vid:keep")]]},
+    )
+
+
 # ---------------------------------------------------------------------------
-# Serverlar, joy, jadval, cronjob
+# Holat, serverlar, workerlar, sozlamalar
 # ---------------------------------------------------------------------------
 
 
@@ -528,6 +728,22 @@ def _space():
     quota_mb = accounts.aggregate(s=Sum("quota_mb"))["s"] or 0
     used_mb = _mb(Segment.objects.filter(account__enabled=True).aggregate(s=Sum("size"))["s"] or 0)
     return accounts.count(), quota_mb, used_mb
+
+
+def _processing_line():
+    from . import services
+
+    if not services.workers_mode():
+        return "bosh serverda"
+    workers = list(Worker.objects.filter(enabled=True))
+    online = sum(w.is_online() for w in workers)
+    queued = Video.objects.filter(worker_stage="queued").count()
+    line = f"workerlarda ({online}/{len(workers)} onlayn)"
+    if queued:
+        line += f", navbatda {queued}"
+    if workers and not online:
+        line += " ⚠️"
+    return line
 
 
 def status_text():
@@ -558,12 +774,27 @@ def status_text():
         f"⚙️ Testlardan o'tmoqda: {counts['processing']}",
         f"⚠️ Xato: {counts['errors']}",
         "",
+        f"🎞 Video ishlov: {_processing_line()}",
         f"⏰ Avto server: {_schedule_line(sched)}",
         f"🔑 Cronjob: {cron_accounts.count()} akkaunt, {cron_used}/{cron_cap} job band",
     ]
     if running:
         lines.append(f"🔄 Hozir {running} ta server yaratilmoqda")
+    lines.append(f"\n🕒 {timezone.localtime():%d.%m %H:%M} holatiga")
     return "\n".join(lines)
+
+
+def status_view():
+    pending = _pending_ready().count()
+    errors = Video.objects.filter(status="error").count()
+    rows = []
+    if pending:
+        rows.append([_btn(f"✅ Tasdiqlash ({pending})", "nav:pending")])
+    if errors:
+        rows.append([_btn(f"⚠️ Xatoli videolar ({errors})", "nav:videos:err:0")])
+    rows.append([_btn("🖥 Serverlar", "nav:servers"), _btn("⚙️ Workerlar", "nav:workers")])
+    rows.append([_btn("🔄 Yangilash", "nav:status")])
+    return status_text(), {"inline_keyboard": rows}
 
 
 def servers_text():
@@ -583,10 +814,18 @@ def servers_text():
         mark = "✅" if acc.enabled else "⛔"
         lines.append(f"{mark} {acc.username} — {used_mb:.0f}/{acc.quota_mb} MB ({pct:.0f}%)")
     if len(accounts) > 40:
-        lines.insert(2, f"(oxirgi 40 tasi ko'rsatildi)")
+        lines.insert(2, "(oxirgi 40 tasi ko'rsatildi)")
     _, quota_mb, used_mb = _space()
     lines += ["", f"Jami bo'sh joy: {_fmt_size(max(quota_mb - used_mb, 0))}"]
     return "\n".join(lines)
+
+
+def servers_view():
+    rows = [
+        [_btn("➕ Yangi server", "nav:newserver"), _btn("⏰ Avto jadval", "nav:schedule")],
+        [_btn("🔄 Yangilash", "nav:servers")],
+    ]
+    return servers_text(), {"inline_keyboard": rows}
 
 
 def _schedule_line(sched):
@@ -603,28 +842,24 @@ def schedule_message():
     limit = sched.max_accounts or "cheklanmagan"
     text = (
         "⏰ Avto server yaratish jadvali\n\n"
+        "Joy tugab qolmasligi uchun bot har N soatda yangi PythonAnywhere server ochadi.\n\n"
         f"Holat: {_schedule_line(sched)}\n"
         f"Yangi server hajmi: {sched.quota_mb} MB\n"
         f"Limit: {limit}\n"
-        f"Oxirgi natija: {sched.last_result or '—'}\n\n"
-        "Oraliqni tanlang yoki /interval SOAT yuboring (masalan /interval 5)."
+        f"Oxirgi natija: {sched.last_result or '—'}"
     )
-    toggle = (
-        {"text": "⏸ O'chirish", "callback_data": "sch:off"}
-        if sched.enabled
-        else {"text": "▶️ Yoqish", "callback_data": "sch:on"}
-    )
+    toggle = _btn("⏸ O'chirish", "sch:off") if sched.enabled else _btn("▶️ Yoqish", "sch:on")
     hours = [1, 2, 3, 6, 12, 24]
+
+    def chip(h):
+        return _btn(f"{'• ' if sched.interval_hours == h else ''}{h} soat", f"sch:int:{h}")
+
     rows = [
         [toggle],
-        [
-            {"text": f"{'• ' if sched.interval_hours == h else ''}{h} soat", "callback_data": f"sch:int:{h}"}
-            for h in hours[:3]
-        ],
-        [
-            {"text": f"{'• ' if sched.interval_hours == h else ''}{h} soat", "callback_data": f"sch:int:{h}"}
-            for h in hours[3:]
-        ],
+        [chip(h) for h in hours[:3]],
+        [chip(h) for h in hours[3:]],
+        [_btn("✏️ Boshqa oraliq", "ask:interval")],
+        _back("nav:settings"),
     ]
     return text, {"inline_keyboard": rows}
 
@@ -649,7 +884,7 @@ def new_server_message():
         f"Har bir yangi server: {settings.PA_AUTO_QUOTA_MB} MB\n\n"
         "Nechta ochilsin?"
     )
-    rows = [[{"text": f"{n} ta", "callback_data": f"srv:new:{n}"} for n in (1, 2, 3)]]
+    rows = [[_btn(f"{n} ta", f"srv:new:{n}") for n in (1, 2, 3, 5)], _back("nav:servers")]
     return text, {"inline_keyboard": rows}
 
 
@@ -664,22 +899,126 @@ def start_new_servers(count, who):
     return job
 
 
+def _seen(worker):
+    if worker.is_online():
+        return "hozir onlayn"
+    if worker.last_seen_at:
+        return f"oxirgi aloqa {timezone.localtime(worker.last_seen_at):%d.%m %H:%M}"
+    return "hali ulanmagan"
+
+
+def workers_view():
+    from . import services
+
+    workers = list(Worker.objects.all())
+    stages = dict(
+        Video.objects.exclude(worker_stage="").values_list("worker_stage").annotate(n=Count("pk")).values_list(
+            "worker_stage", "n"
+        )
+    )
+    mode_on = services.workers_mode()
+    lines = [
+        "⚙️ Workerlar — videoni bo'lib beruvchi tashqi serverlar",
+        "",
+        f"Rejim: {'workerlar ishlaydi' if mode_on else 'video bosh serverda ishlanadi'}",
+        f"Navbatda: {stages.get('queued', 0)} · ishlanmoqda: {stages.get('claimed', 0)}"
+        f" · tarqatilmoqda: {stages.get('distributing', 0)}",
+        "",
+    ]
+    if not mode_on:
+        lines += [
+            "ℹ️ Workerlar ish olishi uchun bosh serverda PROCESSING_MODE=workers qo'yilishi kerak.",
+            "",
+        ]
+    if not workers:
+        lines.append("Hali worker yo'q. ➕ tugmasini bosing — token beraman.")
+    for w in workers:
+        mark = "⛔" if not w.enabled else ("🟢" if w.is_online() else "⚪️")
+        lines.append(f"{mark} {w.name} — ✔️ {w.jobs_done} · ✖️ {w.jobs_failed}")
+        detail = _seen(w)
+        if w.enabled and w.last_status:
+            detail += f" · {_short(w.last_status, 60)}"
+        lines.append(f"     {detail}")
+    if workers:
+        lines += ["", "🟢 onlayn · ⚪️ javob bermayapti · ⛔ o'chirilgan"]
+
+    rows = [
+        [
+            _btn(f"{'⏸' if w.enabled else '▶️'} {_short(w.name, 20)}", f"wk:tog:{w.pk}"),
+            _btn("🔑 Yangi token", f"wk:rot:{w.pk}"),
+        ]
+        for w in workers[:20]
+    ]
+    rows.append([_btn("➕ Yangi worker", "ask:worker"), _btn("🔄 Yangilash", "nav:workers")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def _send_token(chat_id, worker, token, new=True):
+    text = (
+        f"{'✅ Worker qo' + chr(39) + 'shildi' if new else '🔑 Yangi token'}: <b>{html.escape(worker.name)}</b>\n\n"
+        f"<code>{html.escape(token)}</code>\n\n"
+        "Bu token faqat hozir ko'rinadi. Uni Render'dagi worker servisida "
+        "<b>WORKER_TOKEN</b> ga qo'ying (Environment → Save), keyin bu xabarni o'chiring.\n"
+        "Qo'llanma: worker/README.md"
+    )
+    send_message(
+        chat_id,
+        text,
+        {"inline_keyboard": [[_btn("🗑 Bu xabarni o'chirish", "msg:del")]]},
+        parse_mode="HTML",
+    )
+
+
+def create_worker(name):
+    name = name.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{2,40}", name):
+        raise TelegramBotError("Nom 2–40 belgi bo'lsin: lotin harflari, raqam, - _ yoki nuqta.")
+    if Worker.objects.filter(name__iexact=name).exists():
+        raise TelegramBotError("Bu nomli worker allaqachon bor — boshqa nom tanlang.")
+    return Worker.create_with_token(name)
+
+
+def rotate_worker_token(worker):
+    token = "wk_" + secrets.token_urlsafe(32)
+    Worker.objects.filter(pk=worker.pk).update(token_hash=Worker.hash_token(token))
+    return token
+
+
+def settings_view():
+    sched = AutoProvisionSettings.load()
+    cron_count = CronJobAccount.objects.filter(is_active=True).count()
+    text = (
+        "🛠 Sozlamalar\n\n"
+        f"⏰ Avto server: {_schedule_line(sched)}\n"
+        f"🔑 cron-job.org: {cron_count} ta faol akkaunt\n"
+        f"👮 Bot adminlari: {len(admin_ids())} ta (admin panel → Telegram sozlamalari)"
+    )
+    rows = [
+        [_btn("⏰ Avto server jadvali", "nav:schedule")],
+        [_btn("🔑 cron-job.org kalitlari", "nav:cron")],
+    ]
+    return text, {"inline_keyboard": rows}
+
+
 def cron_text():
     accounts = list(CronJobAccount.objects.order_by("id"))
-    lines = ["🔑 Cronjob (cron-job.org) akkauntlar:", ""]
+    lines = [
+        "🔑 cron-job.org akkauntlar",
+        "Serverlarni uyg'oq tutish uchun ishlatiladi.",
+        "",
+    ]
     if not accounts:
         lines.append("Hali qo'shilmagan.")
     for acc in accounts:
         mark = "✅" if acc.is_active else "⛔"
         lines.append(f"{mark} {acc.name} — {acc.active_jobs_count()}/{acc.max_jobs} job")
-    lines += [
-        "",
-        "Yangi akkaunt qo'shish:",
-        "/addcron API_KEY [nom]",
-        "API key: cron-job.org → Settings → API keys.",
-        "(Xavfsizlik uchun kalitli xabaringiz o'chirib yuboriladi.)",
-    ]
+    lines += ["", "Yangi kalit qo'shish uchun pastdagi tugmani bosing."]
     return "\n".join(lines)
+
+
+def cron_view():
+    rows = [[_btn("➕ API kalit qo'shish", "ask:cron")], _back("nav:settings")]
+    return cron_text(), {"inline_keyboard": rows}
 
 
 def add_cron_account(api_key, name=""):
@@ -706,25 +1045,16 @@ def add_cron_account(api_key, name=""):
 
 HELP_TEXT = (
     "👋 Tomosha admin boti\n\n"
-    f"{BTN_STATUS} — serverlar soni, bo'sh joy, videolar\n"
-    f"{BTN_SERVERS} — har bir server bandligi\n"
-    f"{BTN_PENDING} — yangi videolarni preview bilan tasdiqlash\n"
-    f"{BTN_VIDEOS} — so'nggi videolar, o'chirish\n"
-    f"{BTN_NEW_SERVER} — yangi server ochish\n"
-    f"{BTN_SCHEDULE} — har N soatda avto server yaratish\n"
-    f"{BTN_CRON} — cron-job.org akkauntlar, /addcron\n\n"
-    "Menga video yuborsangiz (20 MB gacha) — saytga yuklayman."
+    "Pastdagi tugmalar bilan boshqaring:\n\n"
+    f"{BTN_STATUS} — umumiy ko'rinish: joy, videolar, workerlar\n"
+    f"{BTN_PENDING} — yangi videolarni ko'rib, tasdiqlash yoki rad etish\n"
+    f"{BTN_VIDEOS} — saralash, qidirish, qayta ishlash, o'chirish\n"
+    f"{BTN_SERVERS} — PythonAnywhere joyi, yangi server ochish\n"
+    f"{BTN_WORKERS} — video ishlovchi serverlar, token berish\n"
+    f"{BTN_SETTINGS} — avto server jadvali, cron-job.org kalitlari\n\n"
+    "📤 Menga video yuborsangiz (20 MB gacha) — saytga yuklayman.\n"
+    "✖️ Biror amalni bekor qilish: /cancel"
 )
-
-BUTTON_COMMANDS = {
-    BTN_STATUS: "/status",
-    BTN_SERVERS: "/servers",
-    BTN_PENDING: "/pending",
-    BTN_VIDEOS: "/videos",
-    BTN_NEW_SERVER: "/newserver",
-    BTN_SCHEDULE: "/schedule",
-    BTN_CRON: "/cron",
-}
 
 
 def handle_update(request, update):
@@ -737,21 +1067,69 @@ def handle_update(request, update):
         handle_callback(callback)
 
 
-def _send_pending(chat_id):
-    pending = list(
-        Video.objects.select_related("owner")
-        .filter(moderation="pending", status="ready")
-        .order_by("created_at")[:10]
-    )
-    waiting = Video.objects.filter(moderation="pending").exclude(status__in=["ready", "error"]).count()
-    if not pending:
-        note = f"\n⚙️ {waiting} ta video hali testlardan o'tmoqda." if waiting else ""
-        send_message(chat_id, "✅ Tasdiq kutayotgan video yo'q." + note)
+def _delete_message(chat_id, message_id):
+    try:
+        _api_request("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+    except TelegramBotError:
+        pass
+
+
+def _handle_input(chat_id, kind, text, message):
+    """Bot so'ragan qiymat keldi: to'g'ri bo'lsa saqlaydi, bo'lmasa qayta so'raydi."""
+    if kind == "interval":
+        if not text.isdigit() or not 1 <= int(text) <= 720:
+            _ask(chat_id, kind, "Faqat 1 dan 720 gacha raqam yuboring.")
+            return
+        _stop_waiting(chat_id)
+        _set_schedule(hours=int(text))
+        _show(chat_id, schedule_message(), prefix="✅ Saqlandi.\n\n")
         return
-    for video in pending:
-        send_video_card(chat_id, video, "⏳ Tasdiq kutmoqda")
-    if waiting:
-        send_message(chat_id, f"⚙️ Yana {waiting} ta video testlardan o'tmoqda.")
+    if kind == "cron":
+        _delete_message(chat_id, message.get("message_id"))
+        key, _, name = text.partition(" ")
+        try:
+            acc, jobs = add_cron_account(key, name.strip()[:100])
+        except TelegramBotError as exc:
+            _ask(chat_id, kind, str(exc))
+            return
+        _stop_waiting(chat_id)
+        _show(chat_id, cron_view(), prefix=f"✅ Qo'shildi: {acc.name} (hozir {jobs} ta job bor).\n\n")
+        return
+    if kind == "worker":
+        try:
+            worker, token = create_worker(text)
+        except TelegramBotError as exc:
+            _ask(chat_id, kind, str(exc))
+            return
+        _stop_waiting(chat_id)
+        _send_token(chat_id, worker, token)
+        _show(chat_id, workers_view())
+        return
+    if kind == "search":
+        _stop_waiting(chat_id)
+        _show(chat_id, search_view(text))
+        return
+    _stop_waiting(chat_id)
+
+
+def _upload_from_telegram(chat_id, message):
+    if not settings.PROCESSING_ENABLED:
+        send_message(chat_id, "Bu serverda video qayta ishlash o'chirilgan.")
+        return
+    try:
+        video = save_telegram_video(message)
+    except TelegramBotError as exc:
+        send_message(chat_id, f"⚠️ Video qabul qilinmadi: {exc}")
+        return
+    from .services import process_in_background
+
+    process_in_background(video.pk)
+    send_message(
+        chat_id,
+        f"📥 Qabul qilindi: {video.title}\n🆔 {video.uid}\n\n"
+        "Qayta ishlash fonda boshlandi. Holatini 🎬 Videolar → Ishlanmoqda bo'limida ko'rasiz.",
+        {"inline_keyboard": [[_btn("👁 Holatini ko'rish", f"vid:card:{video.uid}")]]},
+    )
 
 
 def handle_message(request, message):
@@ -759,11 +1137,10 @@ def handle_message(request, message):
     chat = message.get("chat") or {}
     if chat.get("type") != "private":
         return
-    text = (message.get("text") or "").strip()
-    command = ""
-    args = []
-    if text:
-        text = BUTTON_COMMANDS.get(text, text)
+    raw = (message.get("text") or "").strip()
+    text = BUTTON_COMMANDS.get(raw, raw)
+    command, args = "", []
+    if text.startswith("/"):
         parts = text.split()
         command = parts[0].split("@", maxsplit=1)[0].lower()
         args = parts[1:]
@@ -782,25 +1159,36 @@ def handle_message(request, message):
         return
 
     chat_id = chat["id"]
+    if command:
+        _stop_waiting(chat_id)  # yangi buyruq — oldingi so'rov bekor
+    elif raw and (kind := _awaiting(chat_id)):
+        _handle_input(chat_id, kind, raw, message)
+        return
+
     if command in {"/start", "/help", "/menu"}:
         send_message(chat_id, HELP_TEXT, MAIN_KEYBOARD)
         return
-    if command == "/status":
-        send_message(chat_id, status_text(), MAIN_KEYBOARD)
+    if command == "/cancel":
+        send_message(chat_id, "✖️ Bekor qilindi.", MAIN_KEYBOARD)
         return
-    if command == "/servers":
-        send_message(chat_id, servers_text())
+    if command == "/status":
+        _show(chat_id, status_view())
         return
     if command == "/pending":
         _send_pending(chat_id)
         return
     if command in {"/videos", "/list"}:
-        text, markup = videos_text(request)
-        send_message(chat_id, text, markup)
+        _show(chat_id, videos_view())
+        return
+    if command == "/search":
+        if args:
+            _show(chat_id, search_view(" ".join(args)))
+        else:
+            _ask(chat_id, "search")
         return
     if command == "/delete":
         if not args:
-            send_message(chat_id, "Foydalanish: /delete VIDEO_UID")
+            send_message(chat_id, "Foydalanish: /delete VIDEO_ID")
             return
         video = Video.objects.filter(uid=args[0]).first()
         if not video:
@@ -808,83 +1196,54 @@ def handle_message(request, message):
             return
         _ask_delete(chat_id, video)
         return
+    if command == "/servers":
+        _show(chat_id, servers_view())
+        return
     if command == "/newserver":
         if args and args[0].isdigit() and 1 <= int(args[0]) <= 10:
             job = start_new_servers(int(args[0]), sender.get("first_name") or "admin")
             send_message(chat_id, f"🔄 {args[0]} ta server ochilmoqda (job #{job.pk}). Tayyor bo'lganda xabar beraman.")
             return
-        text, markup = new_server_message()
-        send_message(chat_id, text, markup)
+        _show(chat_id, new_server_message())
+        return
+    if command == "/workers":
+        _show(chat_id, workers_view())
+        return
+    if command == "/settings":
+        _show(chat_id, settings_view())
         return
     if command == "/schedule":
-        text, markup = schedule_message()
-        send_message(chat_id, text, markup)
+        _show(chat_id, schedule_message())
         return
     if command == "/interval":
-        if not args or not args[0].isdigit() or not 1 <= int(args[0]) <= 720:
-            send_message(chat_id, "Foydalanish: /interval SOAT (1..720), masalan /interval 5")
-            return
-        _set_schedule(hours=int(args[0]))
-        text, markup = schedule_message()
-        send_message(chat_id, "✅ Saqlandi.\n\n" + text, markup)
+        if args:
+            _handle_input(chat_id, "interval", args[0], message)
+        else:
+            _ask(chat_id, "interval")
         return
     if command == "/cron":
-        send_message(chat_id, cron_text())
+        _show(chat_id, cron_view())
         return
     if command == "/addcron":
         # Kalit chatda qolmasin.
-        try:
-            _api_request("deleteMessage", {"chat_id": chat_id, "message_id": message.get("message_id")})
-        except TelegramBotError:
-            pass
+        _delete_message(chat_id, message.get("message_id"))
         if not args:
-            send_message(chat_id, "Foydalanish: /addcron API_KEY [nom]")
+            _ask(chat_id, "cron")
             return
         try:
             acc, jobs = add_cron_account(args[0], " ".join(args[1:])[:100])
         except TelegramBotError as exc:
             send_message(chat_id, f"⚠️ {exc}")
             return
-        send_message(chat_id, f"✅ Qo'shildi: {acc.name} (hozir {jobs} ta job bor).\n\n" + cron_text())
+        _show(chat_id, cron_view(), prefix=f"✅ Qo'shildi: {acc.name} (hozir {jobs} ta job bor).\n\n")
         return
 
-    attachment = _attachment(message)
-    if attachment:
-        if not settings.PROCESSING_ENABLED:
-            send_message(chat_id, "Bu serverda video qayta ishlash o'chirilgan.")
-            return
-        try:
-            video = save_telegram_video(message)
-        except TelegramBotError as exc:
-            send_message(chat_id, f"Video qabul qilinmadi: {exc}")
-            return
-        from .services import process_in_background
-
-        process_in_background(video.pk)
-        send_message(
-            chat_id,
-            f"Video qabul qilindi: {video.title} ({video.uid}). "
-            "Qayta ishlash fonda boshlandi. Holati uchun /videos yuboring.",
-        )
+    if _attachment(message):
+        _stop_waiting(chat_id)
+        _upload_from_telegram(chat_id, message)
         return
 
-    send_message(chat_id, "Buyruqni tanlang 👇", MAIN_KEYBOARD)
-
-
-def _ask_delete(chat_id, video):
-    send_message(
-        chat_id,
-        f"🗑 «{_short(video.title, 100)}» videosini butunlay o'chiraymi?\n"
-        "Serverlardagi fayllar ham o'chadi, qaytarib bo'lmaydi.",
-        {
-            "inline_keyboard": [
-                [
-                    {"text": "Ha, o'chirish", "callback_data": f"vid:del:{video.uid}"},
-                    {"text": "Bekor qilish", "callback_data": "vid:keep"},
-                ]
-            ]
-        },
-    )
+    send_message(chat_id, "Pastdagi tugmalardan birini tanlang 👇", MAIN_KEYBOARD)
 
 
 def _answer(callback, text="", alert=False):
@@ -910,20 +1269,72 @@ def _close_prompt(callback, note):
             pass
 
 
+NAV_VIEWS = {
+    "status": status_view,
+    "servers": servers_view,
+    "newserver": new_server_message,
+    "workers": workers_view,
+    "settings": settings_view,
+    "schedule": schedule_message,
+    "cron": cron_view,
+}
+
+
+def _int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def handle_callback(callback):
     sender = callback.get("from") or {}
     if not is_admin(sender.get("id")):
         _answer(callback, "Faqat admin uchun.", alert=True)
         return
     data = callback.get("data") or ""
-    chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id") or sender.get("id")
+    message = callback.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id") or sender.get("id")
     parts = data.split(":")
     kind, action = (parts + ["", ""])[:2]
     arg = parts[2] if len(parts) > 2 else ""
+    extra = parts[3] if len(parts) > 3 else ""
 
-    if kind == "mod" and action in {"ok", "no"}:
-        _answer(callback, _moderate(callback, arg, approve=action == "ok"))
+    if kind == "nav":
+        if action == "noop":
+            _answer(callback)
+            return
+        _answer(callback)
+        if action == "pending":
+            _send_pending(chat_id)
+        elif action == "videos":
+            _show(chat_id, videos_view(arg or "all", _int(extra)), callback)
+        elif action in NAV_VIEWS:
+            _show(chat_id, NAV_VIEWS[action](), callback)
         return
+    if kind == "ask":
+        if action == "cancel":
+            _stop_waiting(chat_id)
+            _answer(callback, "Bekor qilindi")
+            _close_prompt(callback, "✖️ Bekor qilindi.")
+            return
+        if action in ASK_TEXT:
+            _answer(callback)
+            _ask(chat_id, action)
+            return
+    if kind == "msg" and action == "del":
+        _answer(callback, "O'chirildi")
+        _delete_message(chat_id, message.get("message_id"))
+        return
+    if kind == "mod":
+        if action == "next":
+            _answer(callback)
+            if not _send_next_pending(chat_id):
+                send_message(chat_id, "🎉 Hammasi ko'rib chiqildi — tasdiq kutayotgan video qolmadi.")
+            return
+        if action in {"ok", "no"}:
+            _answer(callback, _moderate(callback, arg, approve=action == "ok"))
+            return
     if kind == "vid":
         if action == "keep":
             _answer(callback, "Bekor qilindi")
@@ -931,7 +1342,7 @@ def handle_callback(callback):
             return
         video = Video.objects.select_related("owner").filter(uid=arg).first()
         if not video:
-            _answer(callback, "Video topilmadi.", alert=True)
+            _answer(callback, "Video topilmadi (o'chirilgan bo'lishi mumkin).", alert=True)
             return
         if action == "ask":
             _answer(callback)
@@ -939,7 +1350,16 @@ def handle_callback(callback):
             return
         if action == "card":
             _answer(callback)
-            send_video_card(chat_id, video, f"🎬 {video.get_status_display()} · {video.get_moderation_display()}")
+            send_video_card(chat_id, video, f"🎬 {_video_state(video)}")
+            return
+        if action == "retry":
+            from . import services
+
+            if video.status != "error":
+                _answer(callback, f"Video hozir: {_video_state(video)} — qayta ishlash shart emas.", alert=True)
+                return
+            services.process_in_background(video.pk)
+            _answer(callback, "Qayta ishlash boshlandi. Tayyor bo'lgach xabar beraman.", alert=True)
             return
         if action == "del":
             _answer(callback, "O'chirilmoqda…")
@@ -956,20 +1376,37 @@ def handle_callback(callback):
             _set_schedule(enabled=action == "on")
         elif action == "int" and arg.isdigit() and 1 <= int(arg) <= 720:
             _set_schedule(hours=int(arg))
-        text, markup = schedule_message()
         _answer(callback, "Saqlandi")
-        message = callback.get("message") or {}
-        try:
-            _api_request(
-                "editMessageText",
-                {
-                    "chat_id": chat_id,
-                    "message_id": message.get("message_id"),
-                    "text": text,
-                    "reply_markup": markup,
-                },
-            )
-        except TelegramBotError:
-            pass
+        _show(chat_id, schedule_message(), callback)
         return
-    _answer(callback, "Noma'lum buyruq")
+    if kind == "wk":
+        worker = Worker.objects.filter(pk=_int(arg, -1)).first()
+        if not worker:
+            _answer(callback, "Worker topilmadi.", alert=True)
+            return
+        if action == "tog":
+            worker.enabled = not worker.enabled
+            worker.save(update_fields=["enabled"])
+            _answer(callback, "Yoqildi" if worker.enabled else "To'xtatildi — endi ish olmaydi")
+            _show(chat_id, workers_view(), callback)
+            return
+        if action == "rot":
+            _answer(callback)
+            _show(
+                chat_id,
+                (
+                    f"🔑 «{worker.name}» uchun yangi token berilsinmi?\n\n"
+                    "Eski token darhol ishlamay qoladi — Render'dagi WORKER_TOKEN'ni ham "
+                    "yangisiga almashtirish kerak bo'ladi.",
+                    {"inline_keyboard": [[_btn("Ha, yangi token", f"wk:rotok:{worker.pk}"), _btn("Yo'q", "nav:workers")]]},
+                ),
+                callback,
+            )
+            return
+        if action == "rotok":
+            token = rotate_worker_token(worker)
+            _answer(callback, "Yangi token tayyor")
+            _send_token(chat_id, worker, token, new=False)
+            _show(chat_id, workers_view(), callback)
+            return
+    _answer(callback, "Bu tugma eskirgan — menyudan qayta oching.")
