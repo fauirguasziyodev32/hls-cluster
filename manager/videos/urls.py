@@ -5,6 +5,7 @@ from . import api, mobile_api, views
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
     path("api/v2/profile/", mobile_api.api_profile, name="mobile-profile"),
+    path("api/v2/auth/social/", mobile_api.api_social_login, name="mobile-social-login"),
     path(
         "api/v2/profile/email/send/",
         mobile_api.api_email_verification_send,

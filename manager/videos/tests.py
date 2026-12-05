@@ -8,7 +8,7 @@ from uuid import UUID
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from videos import cronjob_service, pa, pa_provisioner, r2, services, temp_mail
+from videos import cronjob_service, pa, pa_provisioner, r2, services, social_auth, temp_mail
 from videos.models import (
     Account,
     AppUser,
@@ -1969,3 +1969,69 @@ class ResumeAfterRestartTests(TestCase):
             self.assertTrue(services.resplit_keeping_progress(self.video))
         sizes = list(self.video.segments.order_by("index").values_list("size", flat=True))
         self.assertEqual(sizes, [100, 100, 120])  # faqat yuklanmagani yangilanadi
+
+
+class SocialLoginTests(TestCase):
+    def _session(self):
+        data = self.client.post("/api/v2/session/").json()
+        return data["access_token"], {"HTTP_AUTHORIZATION": f"Bearer {data['access_token']}"}
+
+    def _login(self, headers, info, provider="google", **extra):
+        with patch.object(social_auth, "verify", return_value=info):
+            return self.client.post(
+                "/api/v2/auth/social/",
+                data=json.dumps({"provider": provider, "id_token": "a.b.c", **extra}),
+                content_type="application/json",
+                **headers,
+            )
+
+    def test_guest_is_linked_and_email_verified(self):
+        _, h = self._session()
+        info = {"sub": "g1", "email": "ali@example.com", "email_verified": True, "first_name": "Ali", "last_name": "V"}
+        resp = self._login(h, info)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertFalse(body["switched"])
+        self.assertTrue(body["profile"]["email_verified"])
+        self.assertEqual(body["profile"]["first_name"], "Ali")
+        self.assertEqual(AppUser.objects.get(google_sub="g1").email, "ali@example.com")
+
+    def test_second_device_switches_to_existing_account(self):
+        first_token, h1 = self._session()
+        info = {"sub": "a1", "email": "x@privaterelay.appleid.com", "email_verified": True, "first_name": "", "last_name": ""}
+        self._login(h1, info, provider="apple", first_name="Vali")
+        _, h2 = self._session()
+        body = self._login(h2, info, provider="apple").json()
+        self.assertTrue(body["switched"])
+        owner = AppUser.objects.get(apple_sub="a1")
+        self.assertEqual(body["user_id"], str(owner.pk))
+        self.assertEqual(owner.first_name, "Vali")
+        # Yangi token ham, birinchi qurilmaning tokeni ham ishlaydi.
+        for token in (body["access_token"], first_token):
+            resp = self.client.get("/api/v2/profile/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            self.assertEqual(resp.json()["profile"]["user_id"], str(owner.pk))
+
+    def test_matches_verified_email_account(self):
+        existing = AppUser.objects.create(email="ali@example.com", email_verified=True)
+        _, h = self._session()
+        info = {"sub": "g2", "email": "ALI@example.com", "email_verified": True, "first_name": "", "last_name": ""}
+        body = self._login(h, info).json()
+        self.assertTrue(body["switched"])
+        self.assertEqual(body["user_id"], str(existing.pk))
+
+    def test_invalid_token(self):
+        _, h = self._session()
+        with patch.object(social_auth, "verify", side_effect=social_auth.SocialAuthError("Token yaroqsiz")):
+            resp = self.client.post(
+                "/api/v2/auth/social/",
+                data=json.dumps({"provider": "google", "id_token": "bad"}),
+                content_type="application/json",
+                **h,
+            )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_real_verification_rejects_unconfigured_and_garbage(self):
+        with self.assertRaises(social_auth.SocialAuthError):
+            social_auth.verify("google", "not-a-jwt")
+        with override_settings(GOOGLE_CLIENT_IDS=[]), self.assertRaises(social_auth.SocialAuthError):
+            social_auth.verify("google", "a.b.c")

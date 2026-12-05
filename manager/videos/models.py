@@ -36,6 +36,8 @@ class AppUser(models.Model):
     email_verification_expires_at = models.DateTimeField(null=True, blank=True)
     email_verification_sent_at = models.DateTimeField(null=True, blank=True)
     email_verification_attempts = models.PositiveSmallIntegerField(default=0)
+    google_sub = models.CharField(max_length=255, null=True, blank=True, unique=True)
+    apple_sub = models.CharField(max_length=255, null=True, blank=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -54,6 +56,17 @@ class AppUser(models.Model):
 
     def __str__(self):
         return f"{self.first_name} {self.last_name}".strip() or f"Guest {str(self.pk)[:8]}"
+
+
+class AppUserToken(models.Model):
+    """Qo'shimcha kirish tokeni: bir akkauntga boshqa qurilmadan (Google/Apple orqali) kirilganda.
+
+    Asosiy token AppUser.auth_token_hash'da qoladi — boshqa qurilmalar chiqib ketmaydi.
+    """
+
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="tokens")
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class Account(models.Model):

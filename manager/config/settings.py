@@ -141,6 +141,13 @@ PA_MAX_AUTO_ACCOUNTS_PER_VIDEO = int(os.environ.get("PA_MAX_AUTO_ACCOUNTS_PER_VI
 VIDEO_API_KEY = os.environ.get("VIDEO_API_KEY", "").strip()
 VIDEO_API_MAX_UPLOAD_MB = int(os.environ.get("VIDEO_API_MAX_UPLOAD_MB", "500"))
 
+# Google/Apple orqali kirish: ID token `aud` qiymatlari (vergul bilan). Google uchun iOS,
+# Android va Web client ID'lar; Apple uchun ilovaning bundle ID'si.
+GOOGLE_CLIENT_IDS = [x.strip() for x in os.environ.get("GOOGLE_CLIENT_IDS", "").split(",") if x.strip()]
+APPLE_CLIENT_IDS = [
+    x.strip() for x in os.environ.get("APPLE_CLIENT_IDS", "uz.tomosha.tomosha").split(",") if x.strip()
+]
+
 # --- Mobile app email verification ---
 EMAIL_BACKEND = os.environ.get(
     "EMAIL_BACKEND",

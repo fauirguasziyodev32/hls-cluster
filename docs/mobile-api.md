@@ -178,3 +178,17 @@ Errors use JSON such as `{"error":"..."}`. Common status codes:
 - `502` / `503`: R2, email, or processing service unavailable/configuration error.
 
 The Render service must accept `videos.ziyodev.uz` in `DJANGO_ALLOWED_HOSTS`; the repository's `render.yaml` sets this host and `MANAGER_PUBLIC_URL=https://videos.ziyodev.uz`. Run migrations through the deployment command before serving requests. Configure R2 credentials and keep `PROCESSING_ENABLED=1`; the processing server needs ffmpeg and ffprobe.
+
+## Google / Apple orqali kirish
+
+`POST /api/v2/auth/social/` (Bearer — joriy mehmon token)
+
+```json
+{"provider": "google" | "apple", "id_token": "<JWT>", "first_name": "", "last_name": ""}
+```
+
+Server tokenni provayderning JWKS kalitlari bilan tekshiradi (`aud` — `GOOGLE_CLIENT_IDS` /
+`APPLE_CLIENT_IDS`, standart `uz.tomosha.tomosha`). Shu Google/Apple akkaunti yoki tasdiqlangan
+email boshqa profilda bo'lsa, javobda `switched: true`, `user_id` va yangi `access_token` keladi —
+ilova tokenni almashtiradi. Aks holda joriy profil bog'lanadi va email tasdiqlangan hisoblanadi.
+Token yaroqsiz bo'lsa `400` (401 emas — u sessiya yaroqsizligini bildiradi).

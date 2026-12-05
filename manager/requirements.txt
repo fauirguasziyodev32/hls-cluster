@@ -5,3 +5,4 @@ gunicorn>=22.0
 whitenoise>=6.6
 dj-database-url>=2.1
 psycopg[binary]>=3.2
+PyJWT[crypto]>=2.8

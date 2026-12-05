@@ -20,8 +20,8 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import mailer, r2, services, telegram_bot
-from .models import AppUser, NotificationSettings, Video, VideoLike, WatchHistory
+from . import mailer, r2, services, social_auth, telegram_bot
+from .models import AppUser, AppUserToken, NotificationSettings, Video, VideoLike, WatchHistory
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,9 @@ def _require_user(request):
         return None, JsonResponse({"error": "Bearer token kerak"}, status=401)
     token_hash = AppUser.hash_token(token.strip())
     user = AppUser.objects.filter(auth_token_hash=token_hash).first()
+    if user is None:
+        extra = AppUserToken.objects.select_related("user").filter(token_hash=token_hash).first()
+        user = extra.user if extra else None
     if user is None:
         return None, JsonResponse({"error": "Token yaroqsiz"}, status=401)
     return user, None
@@ -141,6 +144,67 @@ def api_session(request):
         },
         status=201,
     )
+
+
+@csrf_exempt
+def api_social_login(request):
+    """Google yoki Apple ID token bilan kirish / ro'yxatdan o'tish.
+
+    Shu Google/Apple akkaunti (yoki tasdiqlangan email) boshqa profilga tegishli bo'lsa —
+    o'sha profilga yangi token beriladi (ilova tokenni almashtiradi). Aks holda joriy mehmon
+    profil shu akkauntga bog'lanadi va email tasdiqlangan hisoblanadi.
+    """
+    user, denied = _require_user(request)
+    if denied:
+        return denied
+    if request.method != "POST":
+        return _method_not_allowed(["POST"])
+    data = _json_body(request)
+    if data is None:
+        return JsonResponse({"error": "JSON object yuboring"}, status=400)
+    provider = data.get("provider")
+    try:
+        info = social_auth.verify(provider, data.get("id_token"))
+    except social_auth.SocialAuthError as exc:
+        # 401 emas: ilova 401 ni "sessiya yaroqsiz" deb tushunib, yangi mehmon ochib yuboradi.
+        return JsonResponse({"error": str(exc)}, status=400)
+
+    sub_field = f"{provider}_sub"
+    first = data.get("first_name") if isinstance(data.get("first_name"), str) else ""
+    last = data.get("last_name") if isinstance(data.get("last_name"), str) else ""
+    first = (info["first_name"] or first).strip()[:150]
+    last = (info["last_name"] or last).strip()[:150]
+    email = info["email"] if info["email_verified"] else ""
+
+    with transaction.atomic():
+        owner = AppUser.objects.select_for_update().filter(**{sub_field: info["sub"]}).first()
+        if owner is None and email:
+            owner = (
+                AppUser.objects.select_for_update()
+                .filter(email__iexact=email, email_verified=True)
+                .first()
+            )
+        target = owner or user
+        setattr(target, sub_field, info["sub"])
+        if email and not target.email_verified:
+            target.email, target.email_verified = email, True
+            target.email_verification_code_hash = ""
+            target.email_verification_expires_at = None
+        if first and not target.first_name:
+            target.first_name = first
+        if last and not target.last_name:
+            target.last_name = last
+        target.save()
+        token = None
+        if target.pk != user.pk:
+            token = secrets.token_urlsafe(32)
+            AppUserToken.objects.create(user=target, token_hash=AppUser.hash_token(token))
+
+    body = {"profile": _profile_data(target), "switched": token is not None}
+    if token:
+        body["user_id"] = str(target.pk)
+        body["access_token"] = token
+    return JsonResponse(body)
 
 
 @csrf_exempt
