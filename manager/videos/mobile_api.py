@@ -103,6 +103,7 @@ def _profile_data(user, request=None):
         "phone": user.phone,
         "can_upload": (not settings.REQUIRE_EMAIL_VERIFICATION) or user.email_verified,
         "is_admin": user.is_admin,
+        "stt_access": user.is_admin or settings.STT_APP_ALL_USERS,
     }
 
 

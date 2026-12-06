@@ -1,8 +1,10 @@
-"""/api/v2/stt/... — STT dataset ilovada (faqat ilova admini, AppUser.is_admin).
+"""/api/v2/stt/... — STT dataset ilovada: ilova admini (AppUser.is_admin) yoki
+STT_APP_ALL_USERS=1 bo'lsa har bir foydalanuvchi.
 
 API kaliti faqat serverda qoladi: ilova bu endpointlar orqali ishlaydi, kalitni hech qachon ko'rmaydi.
 Mantiq admin sahifasi (stt_admin) bilan umumiy.
 """
+from django.conf import settings
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import JsonResponse
@@ -21,7 +23,7 @@ def _admin(request, methods):
     user, denied = _require_user(request)
     if denied:
         return denied
-    if not user.is_admin:
+    if not (user.is_admin or settings.STT_APP_ALL_USERS):
         return JsonResponse({"error": "Faqat admin uchun"}, status=403)
     return None
 

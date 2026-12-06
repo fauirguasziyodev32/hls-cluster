@@ -3054,6 +3054,7 @@ class SttDatasetTests(TestCase):
         AppUser.objects.filter(pk=user.pk).update(auth_token_hash=AppUser.hash_token(token))
         return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
 
+    @override_settings(STT_APP_ALL_USERS=False)
     def test_mobile_api_admin_only(self):
         self.assertEqual(self.client.get("/api/v2/stt/").status_code, 401)
         plain = self._app_client(False)
@@ -3061,6 +3062,10 @@ class SttDatasetTests(TestCase):
             self.assertEqual(self.client.get(url, **plain).status_code, 403)
         self.assertEqual(self.client.post("/api/v2/stt/send/", "{}", content_type="application/json",
                                           **plain).status_code, 403)
+        self.assertFalse(self.client.get("/api/v2/profile/", **plain).json()["profile"]["stt_access"])
+        with self.settings(STT_APP_ALL_USERS=True):
+            self.assertEqual(self.client.get("/api/v2/stt/", **plain).status_code, 200)
+            self.assertTrue(self.client.get("/api/v2/profile/", **plain).json()["profile"]["stt_access"])
 
     @patch("videos.stt_dataset._request")
     def test_mobile_api_flow(self, request):
