@@ -3047,3 +3047,53 @@ class SttDatasetTests(TestCase):
         empty = self.client.get("/admin/stt-dataset/?tab=results")
         self.assertContains(empty, "Hali hech narsa yuborilmagan")
         self.assertEqual(self.client.get("/admin/videos/sttsubmission/").url, "/admin/stt-dataset/")
+
+    def _app_client(self, is_admin):
+        user = AppUser.objects.create(is_admin=is_admin)
+        token = f"tok-{user.pk}"
+        AppUser.objects.filter(pk=user.pk).update(auth_token_hash=AppUser.hash_token(token))
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+    def test_mobile_api_admin_only(self):
+        self.assertEqual(self.client.get("/api/v2/stt/").status_code, 401)
+        plain = self._app_client(False)
+        for url in ("/api/v2/stt/", "/api/v2/stt/sources/", "/api/v2/stt/results/"):
+            self.assertEqual(self.client.get(url, **plain).status_code, 403)
+        self.assertEqual(self.client.post("/api/v2/stt/send/", "{}", content_type="application/json",
+                                          **plain).status_code, 403)
+
+    @patch("videos.stt_dataset._request")
+    def test_mobile_api_flow(self, request):
+        from videos.models import SttSubmission
+
+        auth = self._app_client(True)
+        overview = self.client.get("/api/v2/stt/", **auth).json()
+        self.assertTrue(overview["configured"])
+        self.assertIn("approved", overview["stats"])
+        self.assertNotIn("api_key", json.dumps(overview).lower())
+        sources = self.client.get("/api/v2/stt/sources/", **auth).json()
+        self.assertEqual([r["kind"] for r in sources["results"]], ["video", "track"])
+        self.assertEqual(sources["results"][1]["text_label"], "LRC")
+        only_tracks = self.client.get("/api/v2/stt/sources/?kind=track", **auth).json()
+        self.assertEqual(len(only_tracks["results"]), 1)
+
+        resp = self.client.post("/api/v2/stt/send/", json.dumps({"items": [f"track:{self.track.uid}"]}),
+                                content_type="application/json", **auth)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["queued"], 1)
+        sub = SttSubmission.objects.get()
+        self.assertIsNone(sub.submitted_by)
+        sub.status, sub.remote_id = "pending", "r1"
+        sub.segments = [{"id": 1, "status": "approved", "start": 0, "end": 2, "submitted_text": "a",
+                         "stt_text": "a", "text": "a", "match": 1.0}]
+        sub.approved_count = 1
+        sub.save()
+        results = self.client.get("/api/v2/stt/results/", **auth).json()
+        self.assertEqual(results["results"][0]["approved"], 1)
+        detail = self.client.get(f"/api/v2/stt/results/{sub.pk}/", **auth).json()
+        self.assertEqual(detail["segments"][0]["text"], "a")
+        self.assertEqual(self.client.get("/api/v2/stt/results/999/", **auth).status_code, 404)
+        request.return_value = self._resp(204)
+        deleted = self.client.delete(f"/api/v2/stt/results/{sub.pk}/", **auth)
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["result"]["status"]["code"], "deleted")

@@ -277,9 +277,8 @@ def _get_sub(pk):
     return sub
 
 
-@require_GET
-def item(request, pk):
-    sub = _get_sub(pk)
+def item_data(sub):
+    """Segmentlar va pleer havolasi (admin sahifasi va ilova API'si uchun umumiy)."""
     audio = _presign(sub.audio_key)
     if not audio and sub.track_id and sub.part == 1:
         audio = _presign(sub.track.audio_key)
@@ -297,7 +296,12 @@ def item(request, pk):
         }
         for s in sub.segments
     ]
-    return JsonResponse({"ok": True, "audio_url": audio, "segments": segments, "error": sub.error})
+    return {"audio_url": audio, "segments": segments, "error": sub.error}
+
+
+@require_GET
+def item(request, pk):
+    return JsonResponse({"ok": True, **item_data(_get_sub(pk))})
 
 
 @require_POST

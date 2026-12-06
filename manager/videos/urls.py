@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import api, catalog_api, mobile_api, music_api, site_pages, views, worker_api
+from . import api, catalog_api, mobile_api, music_api, site_pages, stt_mobile_api, views, worker_api
 
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
@@ -29,6 +29,13 @@ urlpatterns = [
         mobile_api.api_email_verification_confirm,
         name="mobile-email-verify",
     ),
+    path("api/v2/stt/", stt_mobile_api.api_overview, name="mobile-stt"),
+    path("api/v2/stt/sources/", stt_mobile_api.api_sources, name="mobile-stt-sources"),
+    path("api/v2/stt/send/", stt_mobile_api.api_send, name="mobile-stt-send"),
+    path("api/v2/stt/refresh/", stt_mobile_api.api_refresh, name="mobile-stt-refresh"),
+    path("api/v2/stt/results/", stt_mobile_api.api_results, name="mobile-stt-results"),
+    path("api/v2/stt/results/<int:pk>/", stt_mobile_api.api_result_detail, name="mobile-stt-result"),
+    path("api/v2/stt/results/<int:pk>/resend/", stt_mobile_api.api_result_resend, name="mobile-stt-resend"),
     path("api/v2/feed/", mobile_api.api_feed, name="mobile-feed"),
     path("api/v2/categories/", catalog_api.api_categories, name="mobile-categories"),
     path("api/v2/categories/<int:category_id>/", catalog_api.api_category_detail, name="mobile-category-detail"),

@@ -376,7 +376,7 @@ def submit(sub):
             }
             if part_segments:
                 fields["segments"] = json.dumps(part_segments, ensure_ascii=False)
-            part_sub.audio_key = _store_audio(path, part_sub)
+            part_sub.audio_key = _store_audio(path, part_sub, ffmpeg)
             resp = _request(
                 "POST", "/v1/items", data=fields,
                 files=lambda p=path: {"audio": (p.name, open(p, "rb"), "audio/ogg")},
@@ -397,18 +397,22 @@ def _part_record(root, obj, number):
 
 
 def _audio_key(sub):
-    return f"stt-audio/{sub.external_id.replace(':', '_')}.ogg"
+    return f"stt-audio/{sub.external_id.replace(':', '_')}.m4a"
 
 
-def _store_audio(path, sub):
-    """Tekshirish sahifasidagi pleer uchun chiqarilgan audio R2'ga qo'yiladi (asl fayl o'chib ketadi)."""
+def _store_audio(path, sub, ffmpeg):
+    """Tekshirish pleeri uchun audio nusxasi R2'ga qo'yiladi (asl fayl o'chib ketadi).
+    AAC (m4a): iOS ilovasi ogg/opus'ni ijro eta olmaydi, brauzerlar esa m4a'ni ham o'ynaydi."""
     if not r2.enabled():
         return ""
     key = _audio_key(sub)
+    player = Path(path).with_suffix(".m4a")
     try:
-        with open(path, "rb") as fh:
+        _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(path), "-c:a", "aac", "-b:a", "48k",
+              "-movflags", "+faststart", str(player)], timeout=1800)
+        with open(player, "rb") as fh:
             resp = requests.put(
-                r2._presign("PUT", key, 900), data=fh, headers={"Content-Type": "audio/ogg"}, timeout=300
+                r2._presign("PUT", key, 900), data=fh, headers={"Content-Type": "audio/mp4"}, timeout=300
             )
         resp.raise_for_status()
         return key
