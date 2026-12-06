@@ -207,21 +207,34 @@ class MultipartWriter:
         self.part_size = part_size
         self.upload_id = create_multipart(key, content_type)
         self.etags = []
-        self.buffer = bytearray()
+        # Bo'laklar ro'yxati: bytearray'ni boshidan kesish (del buf[:n]) xotirani bo'shatmaydi
+        # va 900 MB lik faylda server xotirasi tugardi (Render free: 512 MB).
+        self.chunks = []
+        self.buffered = 0
         self.size = 0
 
     def write(self, chunk):
-        self.buffer += chunk
+        if not chunk:
+            return
+        self.chunks.append(bytes(chunk))
+        self.buffered += len(chunk)
         self.size += len(chunk)
-        while len(self.buffer) >= self.part_size:
-            part = bytes(self.buffer[: self.part_size])
-            del self.buffer[: self.part_size]
-            self.etags.append(upload_part(self.key, self.upload_id, len(self.etags) + 1, part))
+        while self.buffered >= self.part_size:
+            data = b"".join(self.chunks)
+            part, rest = data[: self.part_size], data[self.part_size:]
+            self.chunks = [rest] if rest else []
+            self.buffered = len(rest)
+            del data
+            self._upload(part)
+
+    def _upload(self, part):
+        self.etags.append(upload_part(self.key, self.upload_id, len(self.etags) + 1, part))
 
     def close(self):
-        if self.buffer or not self.etags:
-            self.etags.append(upload_part(self.key, self.upload_id, len(self.etags) + 1, bytes(self.buffer)))
-            self.buffer = bytearray()
+        if self.chunks or not self.etags:
+            data = b"".join(self.chunks)
+            self.chunks, self.buffered = [], 0
+            self._upload(data)
         complete_multipart(self.key, self.upload_id, self.etags)
 
     def __enter__(self):
