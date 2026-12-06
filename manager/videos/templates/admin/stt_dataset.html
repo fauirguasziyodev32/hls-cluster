@@ -1,0 +1,454 @@
+{% extends "admin/base_site.html" %}
+{% block title %}STT dataset | {{ site_title|default:"Admin" }}{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Bosh sahifa</a> › STT dataset</div>
+{% endblock %}
+
+{% block content_title %}{% endblock %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+  .stt { --ok:#1f8a4c; --ok-bg:rgba(31,138,76,.13); --warn:#a86b00; --warn-bg:rgba(214,150,0,.16);
+         --bad:#c0392b; --bad-bg:rgba(192,57,43,.13); --info:#2364aa; --info-bg:rgba(35,100,170,.13);
+         --muted:var(--body-quiet-color,#777); --muted-bg:rgba(127,127,127,.12);
+         --card:var(--darkened-bg,#f8f8f8); --line:var(--hairline-color,#e5e5e5); max-width:1400px; }
+  @media (prefers-color-scheme: dark) { .stt { --ok:#4cc38a; --warn:#f0b43c; --bad:#ff7b6b; --info:#6aa8ff; } }
+  html[data-theme="dark"] .stt { --ok:#4cc38a; --warn:#f0b43c; --bad:#ff7b6b; --info:#6aa8ff; }
+  html[data-theme="light"] .stt { --ok:#1f8a4c; --warn:#a86b00; --bad:#c0392b; --info:#2364aa; }
+  .stt * { box-sizing:border-box; }
+  .stt-warn { padding:12px 16px; border-radius:8px; background:var(--warn-bg); color:var(--body-fg); margin-bottom:16px; border-left:4px solid var(--warn); }
+  .stt-head { display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:space-between; margin-bottom:12px; }
+  .stt-head h1 { margin:0; }
+  .stt-refresh { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:13px; }
+  .stt-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:18px; }
+  .stt-card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .stt-card b { display:block; font-size:26px; line-height:1.2; color:var(--body-fg); }
+  .stt-card span { color:var(--muted); font-size:13px; }
+  .stt-card small { color:var(--muted); }
+  .stt-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:14px; }
+  .stt-tabs a { padding:10px 16px; min-height:40px; display:inline-flex; align-items:center; border-bottom:3px solid transparent; color:var(--body-fg); text-decoration:none; font-weight:600; }
+  .stt-tabs a[aria-current="page"] { border-color:var(--primary,#417690); color:var(--link-fg,#417690); }
+  .stt-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+  .stt-filters input[type=search], .stt-filters select { min-height:40px; padding:6px 10px; border-radius:6px; }
+  .stt-filters input[type=search] { min-width:220px; flex:1 1 220px; }
+  .stt-btn { min-height:40px; min-width:40px; padding:8px 14px; border-radius:6px; border:1px solid var(--line); background:var(--body-bg); color:var(--body-fg); cursor:pointer; font-weight:600; display:inline-flex; align-items:center; gap:6px; justify-content:center; }
+  .stt-btn:hover:not(:disabled) { border-color:var(--primary,#417690); }
+  .stt-btn:focus-visible, .stt-tabs a:focus-visible, .stt-toggle:focus-visible { outline:3px solid var(--primary,#417690); outline-offset:2px; }
+  .stt-btn.primary { background:var(--button-bg,#417690); border-color:transparent; color:var(--button-fg,#fff); }
+  .stt-btn.danger { color:var(--bad); border-color:var(--bad); background:transparent; }
+  .stt-btn:disabled { opacity:.45; cursor:not-allowed; }
+  .stt-btn .spin { width:14px; height:14px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:stt-spin .7s linear infinite; }
+  @keyframes stt-spin { to { transform:rotate(360deg); } }
+  .stt-bulk { display:flex; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap; }
+  .stt-table-wrap { overflow:auto; max-height:70vh; border:1px solid var(--line); border-radius:10px; }
+  .stt-table { width:100%; border-collapse:separate; border-spacing:0; }
+  .stt-table th { position:sticky; top:0; z-index:2; background:var(--darkened-bg,#f3f3f3); text-align:left; padding:10px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); border-bottom:1px solid var(--line); }
+  .stt-table td { padding:10px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  .stt-table tr:last-child td { border-bottom:none; }
+  .stt-thumb { width:64px; height:40px; border-radius:6px; object-fit:cover; background:var(--muted-bg); display:block; }
+  .stt-thumb.sq { width:40px; }
+  .stt-title { font-weight:600; color:var(--body-fg); }
+  .stt-sub { color:var(--muted); font-size:12px; }
+  .stt-badge { display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .stt-badge.ok { color:var(--ok); background:var(--ok-bg); } .stt-badge.warn { color:var(--warn); background:var(--warn-bg); }
+  .stt-badge.bad { color:var(--bad); background:var(--bad-bg); } .stt-badge.info { color:var(--info); background:var(--info-bg); }
+  .stt-badge.muted { color:var(--muted); background:var(--muted-bg); }
+  .stt-progress { display:flex; height:10px; border-radius:5px; overflow:hidden; background:var(--muted-bg); min-width:120px; }
+  .stt-progress i { display:block; height:100%; }
+  .stt-progress .a { background:var(--ok); } .stt-progress .r { background:var(--bad); } .stt-progress .p { background:var(--warn); }
+  .stt-legend { font-size:12px; color:var(--muted); margin-top:4px; white-space:nowrap; }
+  .stt-match.ok { color:var(--ok); } .stt-match.warn { color:var(--warn); } .stt-match.bad { color:var(--bad); }
+  .stt-match { font-weight:700; }
+  .stt-error { color:var(--bad); font-size:13px; max-width:420px; }
+  .stt-toggle { background:none; border:none; cursor:pointer; color:var(--link-fg,#417690); min-width:40px; min-height:40px; font-size:18px; }
+  .stt-toggle[aria-expanded="true"] { transform:rotate(90deg); }
+  .stt-detail td { background:var(--card); }
+  .stt-segs { display:flex; flex-direction:column; gap:10px; }
+  .stt-seg { border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:var(--body-bg); }
+  .stt-seg-head { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
+  .stt-time { font-variant-numeric:tabular-nums; font-weight:600; }
+  .stt-texts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+  .stt-texts div { font-size:14px; line-height:1.5; }
+  .stt-texts h4 { margin:0 0 4px; font-size:11px; text-transform:uppercase; color:var(--muted); letter-spacing:.03em; background:none; padding:0; }
+  .stt-texts del { color:var(--bad); background:var(--bad-bg); text-decoration:line-through; }
+  .stt-texts ins { color:var(--ok); background:var(--ok-bg); text-decoration:none; }
+  .stt-empty { text-align:center; padding:48px 16px; color:var(--muted); }
+  .stt-empty b { display:block; font-size:16px; color:var(--body-fg); margin-bottom:6px; }
+  .stt-skel { height:56px; border-radius:8px; background:linear-gradient(90deg,var(--muted-bg),transparent,var(--muted-bg)); background-size:200% 100%; animation:stt-sh 1.2s infinite; margin-bottom:8px; }
+  @keyframes stt-sh { to { background-position:-200% 0; } }
+  .stt-pages { display:flex; gap:8px; align-items:center; justify-content:center; margin:14px 0; flex-wrap:wrap; }
+  .stt-toast { position:fixed; right:20px; bottom:20px; z-index:1000; display:flex; flex-direction:column; gap:8px; }
+  .stt-toast div { padding:12px 16px; border-radius:8px; color:#fff; background:#2d3748; box-shadow:0 6px 24px rgba(0,0,0,.25); max-width:420px; }
+  .stt-toast div.bad { background:#b83227; } .stt-toast div.ok { background:#1f7a46; }
+  dialog.stt-modal { border:none; border-radius:12px; padding:0; max-width:560px; width:calc(100% - 32px); background:var(--body-bg); color:var(--body-fg); }
+  dialog.stt-modal::backdrop { background:rgba(0,0,0,.45); }
+  .stt-modal header, .stt-modal footer { padding:16px 20px; } .stt-modal header h2 { margin:0; }
+  .stt-modal section { padding:0 20px; max-height:50vh; overflow:auto; }
+  .stt-modal footer { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+  .stt-modal ul { padding-left:18px; } .stt-modal li { margin:2px 0; }
+  .stt-note { background:var(--warn-bg); border-left:4px solid var(--warn); padding:10px 12px; border-radius:6px; margin:12px 0; font-size:13px; }
+  .stt-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+  @media (max-width: 760px) {
+    .stt-texts { grid-template-columns:1fr; }
+    .stt-table thead { display:none; }
+    .stt-table, .stt-table tbody, .stt-table tr, .stt-table td { display:block; width:100%; }
+    .stt-table tr { border-bottom:1px solid var(--line); padding:8px 0; }
+    .stt-table td { border:none; padding:4px 10px; }
+    .stt-table td[data-label]::before { content:attr(data-label) ": "; color:var(--muted); font-size:12px; }
+    .stt-table-wrap { max-height:none; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="stt" id="stt" data-csrf="{{ csrf_token }}">
+  {% if not configured %}
+  <div class="stt-warn" role="alert"><strong>STT_DATASET_API_KEY sozlanmagan.</strong>
+    Yuborish o'chiq. Kalitni Render panelidagi Environment bo'limiga qo'shing.</div>
+  {% endif %}
+
+  <div class="stt-head">
+    <h1>STT dataset</h1>
+    <div class="stt-refresh">
+      <span id="stt-last">Oxirgi yangilanish: {% if last_refresh %}{{ last_refresh|date:"d.m H:i" }}{% else %}—{% endif %}</span>
+      <button type="button" class="stt-btn" id="stt-refresh" {% if not configured %}disabled{% endif %}
+              aria-label="Natijalarni API'dan yangilash">⟳ Yangilash</button>
+    </div>
+  </div>
+
+  <div class="stt-cards" role="list">
+    <div class="stt-card" role="listitem"><span>Yuborilgan</span><b>{{ stats.sent }}</b></div>
+    <div class="stt-card" role="listitem"><span>Tekshiruvda</span><b>{{ stats.active }}</b></div>
+    <div class="stt-card" role="listitem"><span>Tasdiqlangan bo'lak</span><b>{{ stats.approved }}</b><small>{{ stats.approved_minutes }} daqiqa</small></div>
+    <div class="stt-card" role="listitem"><span>Rad etilgan bo'lak</span><b>{{ stats.rejected }}</b></div>
+    <div class="stt-card" role="listitem"><span>Xatoli yozuv</span><b>{{ stats.errors }}</b></div>
+  </div>
+
+  <nav class="stt-tabs" aria-label="Bo'limlar">
+    <a href="?tab=send" {% if tab == "send" %}aria-current="page"{% endif %}>Yuborish</a>
+    <a href="?tab=results" {% if tab == "results" %}aria-current="page"{% endif %}>Natijalar</a>
+  </nav>
+
+  {% if tab == "send" %}
+  <form class="stt-filters" method="get" role="search" aria-label="Filtrlar">
+    <input type="hidden" name="tab" value="send">
+    <label class="stt-sr" for="f-q">Qidiruv</label>
+    <input id="f-q" type="search" name="q" value="{{ params.q }}" placeholder="Nom, egasi yoki ijrochi">
+    <label class="stt-sr" for="f-kind">Tur</label>
+    <select id="f-kind" name="kind">
+      <option value="">Hammasi</option>
+      <option value="video" {% if params.kind == "video" %}selected{% endif %}>Videolar</option>
+      <option value="track" {% if params.kind == "track" %}selected{% endif %}>Treklar</option>
+    </select>
+    <label class="stt-sr" for="f-text">Matn</label>
+    <select id="f-text" name="text">
+      <option value="">Matn: hammasi</option>
+      <option value="yes" {% if params.text == "yes" %}selected{% endif %}>Matni bor</option>
+      <option value="no" {% if params.text == "no" %}selected{% endif %}>Matni yo'q</option>
+    </select>
+    <label class="stt-sr" for="f-sent">Holat</label>
+    <select id="f-sent" name="sent">
+      <option value="">Holat: hammasi</option>
+      <option value="no" {% if params.sent == "no" %}selected{% endif %}>Yuborilmagan</option>
+      <option value="yes" {% if params.sent == "yes" %}selected{% endif %}>Yuborilgan</option>
+    </select>
+    <button class="stt-btn" type="submit">Qidirish</button>
+  </form>
+
+  {% if rows %}
+  <div class="stt-bulk">
+    <button type="button" class="stt-btn primary" id="stt-bulk" disabled>Tanlanganlarni yuborish (<span id="stt-count">0</span>)</button>
+    <span class="stt-sub">Oddiy videolar birinchi, treklar keyin ko'rsatiladi: qo'shiq fon musiqasi bilan bo'lgani uchun sifati pastroq.</span>
+  </div>
+  <div class="stt-table-wrap">
+    <table class="stt-table">
+      <thead><tr>
+        <th scope="col"><input type="checkbox" id="stt-all" aria-label="Sahifadagi hammasini tanlash" {% if not configured %}disabled{% endif %}></th>
+        <th scope="col"><span class="stt-sr">Muqova</span></th>
+        <th scope="col">Nomi</th><th scope="col">Davomiylik</th><th scope="col">Matn</th>
+        <th scope="col">STT holati</th><th scope="col"><span class="stt-sr">Amal</span></th>
+      </tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr data-key="{{ r.key }}" data-title="{{ r.title }}" data-duration="{{ r.duration }}" data-text="{{ r.text_label }}" data-kind="{{ r.api_kind }}">
+          <td><input type="checkbox" class="stt-pick" aria-label="{{ r.title }} ni tanlash" {% if not r.can_send or not configured %}disabled{% endif %}></td>
+          <td>{% if r.thumb %}<img class="stt-thumb {% if r.kind == 'track' %}sq{% endif %}" src="{{ r.thumb }}" alt="" loading="lazy">{% else %}<span class="stt-thumb {% if r.kind == 'track' %}sq{% endif %}" aria-hidden="true"></span>{% endif %}</td>
+          <td data-label="Nomi"><div class="stt-title">{{ r.title }}</div><div class="stt-sub">{{ r.kind_label }} · {{ r.owner }}</div></td>
+          <td data-label="Davomiylik" class="stt-dur" data-sec="{{ r.duration }}"></td>
+          <td data-label="Matn">{% if r.text_label %}<span class="stt-badge ok">✓ {{ r.text_label }}</span>{% else %}<span class="stt-badge muted">— matnsiz</span>{% endif %}</td>
+          <td data-label="STT holati"><span class="stt-badge {{ r.status.tone }}"><span aria-hidden="true">{{ r.status.icon }}</span> {{ r.status.text }}</span></td>
+          <td><button type="button" class="stt-btn stt-send-one" {% if not r.can_send or not configured %}disabled{% endif %} aria-label="{{ r.title }} ni yuborish">Yuborish</button></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stt-empty"><b>Hech narsa topilmadi</b>Filtrlarni o'zgartirib ko'ring.</div>
+  {% endif %}
+
+  {% else %}
+  <form class="stt-filters" method="get" role="search" aria-label="Filtrlar">
+    <input type="hidden" name="tab" value="results">
+    <label class="stt-sr" for="r-q">Qidiruv</label>
+    <input id="r-q" type="search" name="q" value="{{ params.q }}" placeholder="Nom yoki external_id">
+    <label class="stt-sr" for="r-status">Holat</label>
+    <select id="r-status" name="status">
+      <option value="">Holat: hammasi</option>
+      {% for code, label in status_choices %}<option value="{{ code }}" {% if params.status == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <button class="stt-btn" type="submit">Qidirish</button>
+  </form>
+
+  {% if rows %}
+  <div class="stt-table-wrap">
+    <table class="stt-table">
+      <thead><tr>
+        <th scope="col"><span class="stt-sr">Ochish</span></th><th scope="col">Nomi</th><th scope="col">Holat</th>
+        <th scope="col">Bo'laklar</th><th scope="col">Match</th><th scope="col"><span class="stt-sr">Amallar</span></th>
+      </tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr data-id="{{ r.id }}">
+          <td><button type="button" class="stt-toggle" aria-expanded="false" aria-controls="d-{{ r.id }}" aria-label="{{ r.title }}: bo'laklarni ko'rsatish" {% if not r.has_segments and not r.error %}disabled{% endif %}>▸</button></td>
+          <td data-label="Nomi"><div class="stt-title">{{ r.title }}</div>
+            <div class="stt-sub">{{ r.external_id }} · {{ r.kind }}{% if r.submitted_at %} · {{ r.submitted_at|date:"d.m.Y H:i" }}{% endif %}</div>
+            {% if r.error %}<div class="stt-error" role="note">⚠ {{ r.error }}</div>{% endif %}</td>
+          <td data-label="Holat"><span class="stt-badge {{ r.status.tone }}"><span aria-hidden="true">{{ r.status.icon }}</span> {{ r.status.text }}</span></td>
+          <td data-label="Bo'laklar">{% if r.has_segments %}
+            <div class="stt-progress" role="img" aria-label="Tasdiqlangan {{ r.approved }}, rad etilgan {{ r.rejected }}, kutilmoqda {{ r.pending }}">
+              <i class="a" style="width:{{ r.approved_pct }}%"></i><i class="r" style="width:{{ r.rejected_pct }}%"></i><i class="p" style="width:{{ r.pending_pct }}%"></i>
+            </div>
+            <div class="stt-legend">✓ {{ r.approved }} · ✕ {{ r.rejected }} · ⏳ {{ r.pending }}</div>
+            {% else %}<span class="stt-sub">—</span>{% endif %}</td>
+          <td data-label="Match">{% if r.match is not None %}<span class="stt-match" data-match="{{ r.match }}">{{ r.match }}%</span>{% else %}<span class="stt-sub" title="Matn yuborilmagan">—</span>{% endif %}</td>
+          <td><div style="display:flex;gap:6px;flex-wrap:wrap">
+            {% if r.can_resend %}<button type="button" class="stt-btn stt-resend" {% if not configured %}disabled{% endif %}>↻ Qayta yuborish</button>{% endif %}
+            {% if r.can_delete %}<button type="button" class="stt-btn danger stt-delete" data-title="{{ r.title }}" {% if not configured %}disabled{% endif %}>API'dan o'chirish</button>{% endif %}
+          </div></td>
+        </tr>
+        <tr class="stt-detail" id="d-{{ r.id }}" hidden><td colspan="6"></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stt-empty"><b>Hali hech narsa yuborilmagan</b><a href="?tab=send">Yuborish</a> tabidan boshlang.</div>
+  {% endif %}
+  {% endif %}
+
+  {% if pager.paginator.num_pages > 1 %}
+  <nav class="stt-pages" aria-label="Sahifalar">
+    {% if pager.has_previous %}<a class="stt-btn" href="?{{ query }}&page={{ pager.previous_page_number }}" aria-label="Oldingi sahifa">‹</a>{% endif %}
+    <span>{{ pager.number }} / {{ pager.paginator.num_pages }} · jami {{ pager.paginator.count }}</span>
+    {% if pager.has_next %}<a class="stt-btn" href="?{{ query }}&page={{ pager.next_page_number }}" aria-label="Keyingi sahifa">›</a>{% endif %}
+  </nav>
+  {% endif %}
+
+  <dialog class="stt-modal" id="stt-confirm" aria-labelledby="stt-confirm-title">
+    <header><h2 id="stt-confirm-title">Yuborishni tasdiqlang</h2></header>
+    <section id="stt-confirm-body"></section>
+    <section><div class="stt-note">Faqat egasi rozi bo'lgan kontent yuborilsin. Audio tekshiruvchilarga Telegram kanalida eshittiriladi va o'zbek STT modelini o'qitishga ketadi.</div></section>
+    <footer>
+      <button type="button" class="stt-btn" value="cancel" id="stt-confirm-no">Bekor qilish</button>
+      <button type="button" class="stt-btn primary" id="stt-confirm-yes">Yuborish</button>
+    </footer>
+  </dialog>
+
+  <dialog class="stt-modal" id="stt-delete" aria-labelledby="stt-delete-title">
+    <header><h2 id="stt-delete-title">API'dan o'chirilsinmi?</h2></header>
+    <section><p id="stt-delete-text"></p><p class="stt-sub">Audio, matn va tekshiruv posti STT serveridan butunlay o'chadi. Buni qaytarib bo'lmaydi.</p></section>
+    <footer>
+      <button type="button" class="stt-btn" id="stt-delete-no">Bekor qilish</button>
+      <button type="button" class="stt-btn danger" id="stt-delete-yes">O'chirish</button>
+    </footer>
+  </dialog>
+
+  <div class="stt-toast" id="stt-toast" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+(function () {
+  const root = document.getElementById("stt");
+  const csrf = root.dataset.csrf;
+  const base = "{% url 'stt-dataset' %}";
+
+  function fmt(sec) {
+    sec = Math.max(0, Math.round(+sec || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+  }
+  function fmtLong(sec) {
+    const m = Math.round((+sec || 0) / 60);
+    return m >= 60 ? Math.floor(m / 60) + " soat " + (m % 60) + " daqiqa" : m + " daqiqa";
+  }
+  function toast(text, tone) {
+    const el = document.createElement("div");
+    el.className = tone || "";
+    el.textContent = text;
+    document.getElementById("stt-toast").appendChild(el);
+    setTimeout(() => el.remove(), 5000);
+  }
+  function busy(btn, on) {
+    if (!btn) return;
+    if (on) { btn.dataset.label = btn.innerHTML; btn.innerHTML = '<span class="spin" aria-hidden="true"></span> Kuting…'; btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
+    else { btn.innerHTML = btn.dataset.label || btn.innerHTML; btn.disabled = false; btn.removeAttribute("aria-busy"); }
+  }
+  async function call(url, opts) {
+    const resp = await fetch(url, Object.assign({ headers: { "X-CSRFToken": csrf, "Content-Type": "application/json" }, credentials: "same-origin" }, opts || {}));
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = { message: "Serverdan tushunarsiz javob keldi (" + resp.status + ")." }; }
+    if (!resp.ok || data.ok === false) throw new Error(data.message || "Xato yuz berdi.");
+    return data;
+  }
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  document.querySelectorAll(".stt-dur").forEach((el) => { el.textContent = +el.dataset.sec ? fmt(el.dataset.sec) : "—"; });
+  document.querySelectorAll(".stt-match").forEach((el) => {
+    const m = +el.dataset.match; el.classList.add(m >= 80 ? "ok" : m >= 60 ? "warn" : "bad");
+  });
+
+  // --- Yangilash ---
+  const refreshBtn = document.getElementById("stt-refresh");
+  refreshBtn && refreshBtn.addEventListener("click", async () => {
+    busy(refreshBtn, true);
+    try { const d = await call(base + "refresh/", { method: "POST" }); toast(d.message, "ok"); setTimeout(() => location.reload(), 600); }
+    catch (e) { toast(e.message, "bad"); busy(refreshBtn, false); }
+  });
+
+  // --- Yuborish ---
+  const picks = () => [...document.querySelectorAll(".stt-pick:checked")].map((c) => c.closest("tr"));
+  const bulk = document.getElementById("stt-bulk");
+  function updateCount() {
+    const n = picks().length;
+    if (bulk) { bulk.disabled = n === 0; document.getElementById("stt-count").textContent = n; }
+  }
+  document.querySelectorAll(".stt-pick").forEach((c) => c.addEventListener("change", updateCount));
+  const all = document.getElementById("stt-all");
+  all && all.addEventListener("change", () => {
+    document.querySelectorAll(".stt-pick:not(:disabled)").forEach((c) => { c.checked = all.checked; });
+    updateCount();
+  });
+
+  const confirmDlg = document.getElementById("stt-confirm");
+  let pending = [];
+  function openConfirm(rows) {
+    pending = rows;
+    const total = rows.reduce((s, r) => s + (+r.dataset.duration || 0), 0);
+    const withText = rows.filter((r) => r.dataset.text);
+    const kinds = {};
+    rows.forEach((r) => { kinds[r.dataset.kind] = (kinds[r.dataset.kind] || 0) + 1; });
+    const list = rows.slice(0, 12).map((r) => "<li>" + esc(r.dataset.title) + (r.dataset.text ? " <span class='stt-badge ok'>✓ " + esc(r.dataset.text) + "</span>" : "") + "</li>").join("");
+    document.getElementById("stt-confirm-body").innerHTML =
+      "<p><b>" + rows.length + " ta fayl</b> · taxminan <b>" + fmtLong(total) + "</b> audio</p>" +
+      "<p>Turi: " + Object.entries(kinds).map(([k, n]) => esc(k) + " — " + n).join(", ") + "</p>" +
+      "<p>Matn bilan: " + withText.length + " ta" + (withText.length < rows.length ? " (qolganlari matnsiz — API o'zi bo'ladi)" : "") + "</p>" +
+      "<ul>" + list + (rows.length > 12 ? "<li>… va yana " + (rows.length - 12) + " ta</li>" : "") + "</ul>";
+    confirmDlg.showModal();
+    document.getElementById("stt-confirm-yes").focus();
+  }
+  document.getElementById("stt-confirm-no").addEventListener("click", () => confirmDlg.close());
+  document.getElementById("stt-confirm-yes").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    busy(btn, true);
+    try {
+      const d = await call(base + "send/", { method: "POST", body: JSON.stringify({ items: pending.map((r) => r.dataset.key) }) });
+      toast(d.message, "ok");
+      confirmDlg.close();
+      setTimeout(() => location.reload(), 700);
+    } catch (e) { toast(e.message, "bad"); }
+    busy(btn, false);
+  });
+  bulk && bulk.addEventListener("click", () => openConfirm(picks()));
+  document.querySelectorAll(".stt-send-one").forEach((b) => b.addEventListener("click", () => openConfirm([b.closest("tr")])));
+
+  // --- Natijalar: bo'laklar ---
+  function words(s) { return String(s || "").trim().split(/\s+/).filter(Boolean); }
+  function diff(a, b) {
+    // So'z darajasidagi LCS: a → b. O'chgan so'zlar qizil, qo'shilganlari yashil.
+    const x = words(a), y = words(b), n = x.length, m = y.length;
+    if (!n && !m) return "<span class='stt-sub'>—</span>";
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = x[i].toLowerCase() === y[j].toLowerCase() ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    const out = []; let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (x[i].toLowerCase() === y[j].toLowerCase()) { out.push(esc(y[j])); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push("<del>" + esc(x[i]) + "</del>"); i++; }
+      else { out.push("<ins>" + esc(y[j]) + "</ins>"); j++; }
+    }
+    while (i < n) out.push("<del>" + esc(x[i++]) + "</del>");
+    while (j < m) out.push("<ins>" + esc(y[j++]) + "</ins>");
+    return out.join(" ");
+  }
+  const SEG = { approved: ["ok", "✓", "Tasdiqlangan"], rejected: ["bad", "✕", "Rad etilgan"], pending: ["warn", "⏳", "Kutilmoqda"] };
+
+  function renderDetail(cell, data) {
+    if (!data.segments.length) { cell.innerHTML = "<div class='stt-empty'><b>Bo'laklar hali yo'q</b>" + esc(data.error || "API audioni ishlayapti.") + "</div>"; return; }
+    const audio = data.audio_url ? "<audio preload='none' src='" + esc(data.audio_url) + "'></audio>" : "";
+    const rows = data.segments.map((s, k) => {
+      const st = SEG[s.status] || ["muted", "•", s.status];
+      const ref = s.submitted_text || s.stt_text;
+      const m = s.match == null ? "" : "<span class='stt-match " + (s.match >= .8 ? "ok" : s.match >= .6 ? "warn" : "bad") + "'>" + Math.round(s.match * 100) + "%</span>";
+      return "<div class='stt-seg'><div class='stt-seg-head'>" +
+        (data.audio_url ? "<button type='button' class='stt-btn stt-play' data-k='" + k + "' aria-label='" + fmt(s.start) + "–" + fmt(s.end) + " oraliqni tinglash'>▶</button>" : "") +
+        "<span class='stt-time'>" + fmt(s.start) + "–" + fmt(s.end) + "</span>" +
+        "<span class='stt-badge " + st[0] + "'><span aria-hidden='true'>" + st[1] + "</span> " + st[2] + "</span>" + m +
+        (s.edited ? "<span class='stt-badge info'>✎ tuzatilgan</span>" : "") + "</div>" +
+        "<div class='stt-texts'>" +
+        "<div><h4>Yuborilgan</h4>" + (s.submitted_text ? esc(s.submitted_text) : "<span class='stt-sub'>—</span>") + "</div>" +
+        "<div><h4>STT eshitgani</h4>" + (s.submitted_text ? diff(s.submitted_text, s.stt_text) : (s.stt_text ? esc(s.stt_text) : "<span class='stt-sub'>—</span>")) + "</div>" +
+        "<div><h4>Tasdiqlangan</h4>" + (s.text ? diff(ref, s.text) : "<span class='stt-sub'>" + (s.status === "rejected" ? "rad etilgan" : "kutilmoqda") + "</span>") + "</div>" +
+        "</div></div>";
+    }).join("");
+    cell.innerHTML = audio + "<div class='stt-segs'>" + rows + "</div>";
+    const player = cell.querySelector("audio");
+    let stopAt = null;
+    if (player) player.addEventListener("timeupdate", () => { if (stopAt != null && player.currentTime >= stopAt) { player.pause(); stopAt = null; } });
+    cell.querySelectorAll(".stt-play").forEach((b) => b.addEventListener("click", () => {
+      const s = data.segments[+b.dataset.k];
+      if (!player.paused && stopAt === s.end) { player.pause(); stopAt = null; return; }
+      stopAt = s.end;
+      player.currentTime = s.start;
+      player.play().catch(() => toast("Audioni ijro etib bo'lmadi (brauzer Opus'ni qo'llamasligi mumkin).", "bad"));
+    }));
+  }
+
+  document.querySelectorAll(".stt-toggle").forEach((btn) => btn.addEventListener("click", async () => {
+    const tr = btn.closest("tr"), detail = document.getElementById(btn.getAttribute("aria-controls"));
+    const open = btn.getAttribute("aria-expanded") === "true";
+    btn.setAttribute("aria-expanded", String(!open));
+    detail.hidden = open;
+    if (open || detail.dataset.loaded) return;
+    const cell = detail.querySelector("td");
+    cell.innerHTML = "<div class='stt-skel'></div><div class='stt-skel'></div><div class='stt-skel'></div>";
+    try { renderDetail(cell, await call(base + "item/" + tr.dataset.id + "/", { method: "GET" })); detail.dataset.loaded = "1"; }
+    catch (e) { cell.innerHTML = ""; toast(e.message, "bad"); }
+  }));
+
+  document.querySelectorAll(".stt-resend").forEach((b) => b.addEventListener("click", async () => {
+    busy(b, true);
+    try { const d = await call(base + "item/" + b.closest("tr").dataset.id + "/resend/", { method: "POST" }); toast(d.message, "ok"); setTimeout(() => location.reload(), 700); }
+    catch (e) { toast(e.message, "bad"); busy(b, false); }
+  }));
+
+  const delDlg = document.getElementById("stt-delete");
+  let delRow = null;
+  document.querySelectorAll(".stt-delete").forEach((b) => b.addEventListener("click", () => {
+    delRow = b.closest("tr");
+    document.getElementById("stt-delete-text").textContent = "«" + b.dataset.title + "» STT datasetdan o'chiriladi.";
+    delDlg.showModal();
+    document.getElementById("stt-delete-no").focus();
+  }));
+  document.getElementById("stt-delete-no").addEventListener("click", () => delDlg.close());
+  document.getElementById("stt-delete-yes").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    busy(btn, true);
+    try { const d = await call(base + "item/" + delRow.dataset.id + "/delete/", { method: "POST" }); toast(d.message, "ok"); delDlg.close(); setTimeout(() => location.reload(), 700); }
+    catch (e) { toast(e.message, "bad"); }
+    busy(btn, false);
+  });
+})();
+</script>
+{% endblock %}

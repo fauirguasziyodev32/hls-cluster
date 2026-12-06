@@ -9,9 +9,10 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 
-from . import cronjob_service, notify, pa, pa_provisioner, r2, services
+from . import cronjob_service, notify, pa, pa_provisioner, r2, services, stt_dataset  # noqa: F401 — signallar
 from .models import (
     Account,
+    SttSubmission,
     AppUser,
     AutoProvisionSettings,
     AutoReloadJob,
@@ -641,3 +642,14 @@ class TelegramImportAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(SttSubmission)
+class SttSubmissionAdmin(admin.ModelAdmin):
+    """Admin menyusidagi "STT dataset" havolasi: to'liq sahifa /admin/stt-dataset/ da."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        return redirect("stt-dataset")

@@ -733,3 +733,74 @@ class TelegramImport(models.Model):
 
     def __str__(self):
         return self.title or self.file_name or f"#{self.pk}"
+
+
+class SttSubmission(models.Model):
+    """Video yoki trek audiosining STT dataset API'siga yuborilgani (o'zbek STT modelini o'qitish uchun).
+
+    Bitta audio 25 MB dan katta bo'lsa, ≤ 20 daqiqalik qismlarga bo'linadi: har qism alohida yozuv
+    (part=2, 3, ...; external_id oxirida ":p2"). Natija (segments) API'dan muntazam olinadi.
+    """
+
+    STATUS = [
+        ("not_sent", "Yuborilmagan"),
+        ("sending", "Yuborilmoqda"),
+        ("queued", "Navbatda"),
+        ("processing", "Ishlanmoqda"),
+        ("pending", "Tekshiruvda"),
+        ("reviewed", "Tekshirildi"),
+        ("rejected", "Rad etildi"),
+        ("failed", "Xato"),
+        ("deleted", "O'chirilgan"),
+    ]
+    ACTIVE = ("sending", "queued", "processing", "pending")
+
+    video = models.ForeignKey(
+        Video, null=True, blank=True, on_delete=models.SET_NULL, related_name="stt_submissions"
+    )
+    track = models.ForeignKey(
+        "Track", null=True, blank=True, on_delete=models.SET_NULL, related_name="stt_submissions"
+    )
+    part = models.PositiveSmallIntegerField(default=1)
+    offset_seconds = models.FloatField(default=0)  # qism asl audioning qayeridan boshlanadi
+    duration_seconds = models.FloatField(null=True, blank=True)
+    kind = models.CharField(max_length=20, default="speech")
+    title = models.CharField(max_length=255, blank=True)  # obyekt o'chsa ham ro'yxatda ko'rinsin
+    sent_text_segments = models.PositiveIntegerField(default=0)  # biz yuborgan matnli bo'laklar
+
+    external_id = models.CharField(max_length=80, unique=True)
+    remote_id = models.CharField(max_length=40, blank=True, db_index=True)
+    audio_key = models.CharField(max_length=300, blank=True)  # R2: chiqarilgan opus (pleer uchun)
+
+    status = models.CharField(max_length=12, choices=STATUS, default="not_sent", db_index=True)
+    error = models.TextField(blank=True)
+
+    segments = models.JSONField(default=list, blank=True)
+    approved_count = models.PositiveIntegerField(default=0)
+    rejected_count = models.PositiveIntegerField(default=0)
+    pending_count = models.PositiveIntegerField(default=0)
+    approved_seconds = models.FloatField(default=0)
+    match_avg = models.FloatField(null=True, blank=True)
+
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    remote_updated_at = models.BigIntegerField(null=True, blank=True)  # API'dagi unix vaqt
+
+    class Meta:
+        ordering = ["-submitted_at", "-id"]
+        verbose_name = "STT dataset"
+        verbose_name_plural = "STT dataset"
+
+    def __str__(self):
+        return self.external_id
+
+    @property
+    def is_active(self):
+        return self.status in self.ACTIVE
+
+    @property
+    def segment_total(self):
+        return self.approved_count + self.rejected_count + self.pending_count

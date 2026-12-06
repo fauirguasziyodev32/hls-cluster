@@ -98,6 +98,9 @@ class SchedulerMiddleware:
     def __call__(self, request):
         ensure_started()
         if "test" not in sys.argv:
+            from . import stt_dataset
+
+            stt_dataset.ensure_started()
             from . import services
 
             services.resume_orphaned_in_background()

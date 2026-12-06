@@ -54,3 +54,8 @@ services:
         sync: false
       - key: R2_SECRET_ACCESS_KEY
         sync: false
+      # STT dataset API: /admin/stt-dataset/ dan video/trek audiosini yuborish.
+      - key: STT_DATASET_URL
+        value: https://stt.ziyodev.uz/dataset
+      - key: STT_DATASET_API_KEY
+        sync: false   # qiymatini egasi Render panelida kiritadi

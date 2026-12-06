@@ -189,6 +189,28 @@ Eslatmalar:
 - Jarayon uzilib qolsa, faylni qayta yuklash shart emas: videoni belgilab "Bo'lish va akkauntlarga yuklash" amalini qayta bosing.
 - R2 qayta kodlashni tezlashtirmaydi: HEVC/ProRes videolar Render bepul tarifida baribir sekin.
 
+## STT dataset (o'zbek STT uchun audio yuborish)
+
+`/admin/stt-dataset/` (admin menyusida **STT dataset**) — faqat staff uchun sahifa. Tanlangan video va
+treklar audiosi STT dataset API'siga (`STT_DATASET_URL`, standart `https://stt.ziyodev.uz/dataset`)
+yuboriladi. U yerda har bo'lak STT bilan eshitilib, Telegram kanalida odam tekshiruviga qo'yiladi;
+faqat tasdiqlanganlari modelni o'qitishga ketadi.
+
+- **Yuborish tabi.** Video va treklar, filtrlar, bittalab yoki tanlab yuborish. Yuborishdan oldin
+  tasdiqlash oynasi chiqadi. Faqat egasi rozi bo'lgan kontentni yuboring.
+- **Natijalar tabi.** Holat, tasdiqlangan/rad/kutilayotgan bo'laklar, o'rtacha match. Qatorni
+  ochsangiz, har bo'lakni tinglash va uch matnni (yuborilgan / STT eshitgani / tasdiqlangan) diff
+  bilan solishtirish mumkin.
+- Audio ffmpeg bilan 16 kHz mono Opus 32 kbps'ga chiqariladi. 25 MB dan kattasi ≤ 20 daqiqalik
+  qismlarga bo'linadi (`video:<uid>:p2`, ...). Pleer uchun nusxa R2'da `stt-audio/` ostida turadi.
+- Trekda vaqt belgili matn (LRC/SRT) bo'lsa, har satr bitta segment bo'lib ketadi (0.5–30 s).
+  Videolarda subtitr maydoni yo'q: ular matnsiz yuboriladi va API o'zi bo'ladi.
+- Ish fon oqimida bajariladi; natijalar faol yozuv bo'lsa har 3 daqiqada `updated_after` bilan
+  olinadi. Video yoki trek o'chirilsa, uning yozuvi API'dan ham o'chiriladi.
+- `STT_DATASET_API_KEY` ni Render panelida kiriting (kodga yozmang). Bo'sh bo'lsa, sahifada
+  ogohlantirish chiqadi va yuborish o'chiq turadi. API'ga email yoki telefon yuborilmaydi:
+  `speaker` — egasining ichki ID si, trekda ijrochi nomi.
+
 ## Qanday ishlaydi
 
 - Segmentlar ketma-ket joylanadi: birinchi akkaunt `quota_mb` ga to'lsa, keyingisiga o'tadi.

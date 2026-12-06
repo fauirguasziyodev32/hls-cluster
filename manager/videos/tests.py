@@ -2834,3 +2834,172 @@ class ScheduleMinutesTests(TestCase):
         self.assertEqual(provision.call_count, 1)
         scheduler.tick(now + timedelta(minutes=50))
         self.assertEqual(provision.call_count, 2)
+
+
+@override_settings(STT_DATASET_API_KEY="test-key", STT_DATASET_URL="https://stt.example/dataset")
+class SttDatasetTests(TestCase):
+    """STT dataset API: LRC → segments, yuborish, kuzatish, o'chirish va admin sahifasi."""
+
+    LRC = "[ar:Ijrochi]\n[00:01.00] Birinchi satr\n[00:04.50]\n[00:06.00] Uzun satr\n[00:40.00] Oxirgi satr\n"
+
+    def setUp(self):
+        from videos.models import Track
+
+        self.owner = AppUser.objects.create(first_name="Ali", email="ali@example.com", phone="+998901234567")
+        self.track = Track.objects.create(
+            owner=self.owner, title="Qo'shiq", artist="Sherali", audio_key="music/a.mp3",
+            status="ready", duration_seconds=50, lyrics=self.LRC,
+        )
+        self.video = Video.objects.create(title="Ma'ruza", owner=self.owner, status="ready", playlist="#EXTM3U")
+
+    @staticmethod
+    def _resp(status=200, body=None):
+        resp = MagicMock(status_code=status)
+        resp.json.return_value = body if body is not None else {}
+        return resp
+
+    def test_lrc_segments_last_long_and_empty_lines(self):
+        from videos.stt_dataset import lrc_segments
+
+        segs = lrc_segments(self.LRC, duration=55)
+        # Bo'sh satr (4.5) tashlanadi, lekin oldingi satrning oxirini belgilaydi.
+        # 6.0–40.0 = 34 s (> 30) tashlanadi; oxirgisi trek oxirigacha (40–55).
+        self.assertEqual(segs, [
+            {"start": 1.0, "end": 4.5, "text": "Birinchi satr", "id": "line-2"},
+            {"start": 40.0, "end": 55, "text": "Oxirgi satr", "id": "line-5"},
+        ])
+        self.assertEqual(lrc_segments("oddiy matn", 30), [])
+        self.assertEqual(lrc_segments("[00:10.00] juda oxirida", 10.2), [])  # 0.2 s < 0.5
+
+    def test_part_segments_shift(self):
+        from videos.stt_dataset import _part_segments
+
+        segs = [{"start": 1200.5, "end": 1205.0, "text": "a", "id": "line-1"},
+                {"start": 1199.0, "end": 1201.0, "text": "chegarada", "id": "line-2"}]
+        self.assertEqual(_part_segments(segs, 1200, 1200), [{"start": 0.5, "end": 5.0, "text": "a", "id": "line-1"}])
+
+    def test_apply_item_counters(self):
+        from videos.models import SttSubmission
+        from videos.stt_dataset import apply_item
+
+        sub = SttSubmission(external_id="track:x")
+        apply_item(sub, {"id": "x1", "status": "pending", "updated_at": 100, "segments": [
+            {"status": "approved", "sec": 6.4, "match": 0.9},
+            {"status": "approved", "sec": 3.6, "match": 0.7},
+            {"status": "rejected", "sec": 2, "match": None},
+            {"status": "pending", "sec": 4},
+        ]})
+        self.assertEqual((sub.approved_count, sub.rejected_count, sub.pending_count), (2, 1, 1))
+        self.assertEqual((sub.approved_seconds, sub.match_avg, sub.remote_id), (10.0, 0.8, "x1"))
+
+    @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg kerak")
+    @patch("videos.stt_dataset._store_audio", return_value="")
+    @patch("videos.stt_dataset.requests.request")
+    def test_submit_track_with_lrc_and_duplicate(self, request, _store):
+        import subprocess
+        import tempfile
+
+        from videos import stt_dataset
+        from videos.models import SttSubmission
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = f"{tmp}/in.wav"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=50", src], check=True)
+        request.return_value = self._resp(202, {"id": "x9", "status": "queued", "updated_at": 5, "segments": []})
+
+        with patch("videos.stt_dataset.audio_source", return_value=src):
+            self.assertEqual(stt_dataset.queue_submissions([self.track]), 1)
+            self.assertEqual(stt_dataset.queue_submissions([self.track]), 0)  # allaqachon faol
+            stt_dataset.run_pending()
+
+        sub = SttSubmission.objects.get(external_id=f"track:{self.track.uid}")
+        self.assertEqual((sub.status, sub.remote_id, sub.kind, sub.sent_text_segments), ("queued", "x9", "song", 2))
+        kwargs = request.call_args.kwargs
+        self.assertEqual(request.call_args.args[:2], ("POST", "https://stt.example/dataset/v1/items"))
+        self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test-key"})
+        data = kwargs["data"]
+        self.assertEqual((data["source"], data["speaker"], data["speaker_name"]), ("hls-videos", "artist:sherali", "Sherali"))
+        self.assertEqual([s["id"] for s in json.loads(data["segments"])], ["line-2", "line-5"])
+        sent = json.dumps(data)
+        self.assertNotIn("ali@example.com", sent)
+        self.assertNotIn("+998", sent)
+
+    @patch("videos.stt_dataset.requests.request")
+    def test_refresh_updates_counters(self, request):
+        from videos import stt_dataset
+        from videos.models import SttSubmission
+
+        sub = SttSubmission.objects.create(external_id="video:abc", remote_id="x1", status="queued", remote_updated_at=10)
+        request.return_value = self._resp(200, {"items": [
+            {"id": "x1", "external_id": "video:abc", "status": "reviewed", "updated_at": 20,
+             "segments": [{"status": "approved", "sec": 5}, {"status": "rejected", "sec": 3}]},
+            {"id": "zz", "external_id": "video:boshqa", "status": "pending", "updated_at": 21, "segments": []},
+        ]})
+        self.assertEqual(stt_dataset.refresh(), 1)
+        self.assertEqual(request.call_args.kwargs["params"]["updated_after"], 9)
+        sub.refresh_from_db()
+        self.assertEqual((sub.status, sub.approved_count, sub.rejected_count, sub.remote_updated_at), ("reviewed", 1, 1, 20))
+
+    @patch("videos.stt_dataset.time.sleep")
+    @patch("videos.stt_dataset.requests.request")
+    def test_retries_and_401(self, request, _sleep):
+        import requests as rq
+
+        from videos import stt_dataset
+
+        request.side_effect = [rq.ConnectionError("x"), self._resp(503), self._resp(200, [])]
+        self.assertEqual(stt_dataset.refresh(), 0)
+        self.assertEqual(request.call_count, 3)
+        request.side_effect = None
+        request.return_value = self._resp(401, {"error": "unauthorized"})
+        with self.assertRaises(stt_dataset.SttError) as ctx:
+            stt_dataset.refresh()
+        self.assertIn("STT_DATASET_API_KEY", str(ctx.exception))
+
+    @patch("videos.stt_dataset.requests.request")
+    def test_deleting_source_deletes_remote(self, request):
+        from videos import stt_dataset
+        from videos.models import SttSubmission
+
+        SttSubmission.objects.create(external_id=f"video:{self.video.uid}", video=self.video, remote_id="x7", status="pending")
+        request.return_value = self._resp(204)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.video.delete()
+        stt_dataset.purge_orphans()
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[:2], ("DELETE", "https://stt.example/dataset/v1/items/x7"))
+        self.assertFalse(SttSubmission.objects.exists())
+
+    @override_settings(STT_DATASET_API_KEY="")
+    def test_without_key(self):
+        from django.contrib.auth import get_user_model
+
+        from videos import stt_dataset
+
+        with self.assertRaises(stt_dataset.SttError):
+            stt_dataset.queue_submissions([self.track])
+        admin_user = get_user_model().objects.create_superuser("boss", "b@example.com", "x")
+        self.client.force_login(admin_user)
+        page = self.client.get("/admin/stt-dataset/")
+        self.assertContains(page, "STT_DATASET_API_KEY sozlanmagan")
+        resp = self.client.post("/admin/stt-dataset/send/", json.dumps({"items": [f"track:{self.track.uid}"]}),
+                                content_type="application/json")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_page_staff_only_and_lists(self):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        self.assertEqual(self.client.get("/admin/stt-dataset/").status_code, 302)  # login'ga
+        self.client.force_login(User.objects.create_user("oddiy", password="x"))
+        self.assertEqual(self.client.get("/admin/stt-dataset/").status_code, 302)
+        self.client.force_login(User.objects.create_user("staff", password="x", is_staff=True))
+        page = self.client.get("/admin/stt-dataset/")
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode()
+        self.assertLess(html.index("Ma&#x27;ruza"), html.index("Qo&#x27;shiq"))  # videolar birinchi
+        self.assertContains(page, "LRC")
+        empty = self.client.get("/admin/stt-dataset/?tab=results")
+        self.assertContains(empty, "Hali hech narsa yuborilmagan")
+        self.assertEqual(self.client.get("/admin/videos/sttsubmission/").url, "/admin/stt-dataset/")

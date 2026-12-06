@@ -201,6 +201,12 @@ TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
 # 20 MB dan katta videoni botdan olish uchun (MTProto). my.telegram.org → API development tools.
 TG_API_ID = os.environ.get("TG_API_ID", "").strip()
 TG_API_HASH = os.environ.get("TG_API_HASH", "").strip()
+
+# STT dataset API: video/trek audiosini o'zbek STT modelini o'qitish uchun yuborish.
+# Kalit faqat serverda (Render panelida); bo'sh bo'lsa admin sahifasida yuborish o'chiq turadi.
+STT_DATASET_URL = os.environ.get("STT_DATASET_URL", "").strip() or "https://stt.ziyodev.uz/dataset"
+STT_DATASET_API_KEY = os.environ.get("STT_DATASET_API_KEY", "").strip()
+STT_DATASET_WORKER = os.environ.get("STT_DATASET_WORKER", "1") == "1" and "test" not in sys.argv
 TELEGRAM_WEBHOOK_URL = os.environ.get("TELEGRAM_WEBHOOK_URL", "").strip()
 if TELEGRAM_BOT_TOKEN and not TELEGRAM_WEBHOOK_SECRET:
     # Alohida sir berilmagan bo'lsa SECRET_KEY'dan barqaror sir hosil qilamiz.
