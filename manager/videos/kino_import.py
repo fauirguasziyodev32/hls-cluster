@@ -489,21 +489,77 @@ def _download_bot_api(imp, writer, progress):
     return done
 
 
+MTPROTO_SEGMENT = 100 * 1024 * 1024  # bitta yordamchi jarayon yuklaydigan hajm (512 KB ga karrali)
+READ_SIZE = 512 * 1024
+
+
 def _download_mtproto(imp, writer, progress):
-    # Django ORM async kontekstda ishlamaydi: bazaga oid hamma narsa shu yerda (sync)
-    # yoki asyncio.to_thread orqali bajariladi.
+    """Katta faylni ~100 MB lik bo'laklarda, har birini alohida qisqa jarayonda yuklaydi.
+
+    Telethon bitta jarayonda uzoq yuklaganda xotirani qaytarmaydi (Render'da ~550 MB da
+    server o'ldirilardi). Yordamchi jarayon (videos.mtproto_fetch) baytlarni stdout'ga
+    yozadi, bu yerda ular to'g'ridan-to'g'ri R2'ga oqadi."""
+    session = _mtproto_session()
+    done = 0
+    while True:
+        got = _fetch_segment(imp, session, done, writer, lambda n: progress(done + n))
+        done += got
+        if got < MTPROTO_SEGMENT or (imp.file_size and done >= imp.file_size):
+            return done
+
+
+def _fetch_segment(imp, session, offset, writer, on_progress):
+    import subprocess
+    import sys
+    import tempfile
+
+    env = {
+        **os.environ,
+        "TG_API_ID": str(settings.TG_API_ID),
+        "TG_API_HASH": settings.TG_API_HASH,
+        "TG_SESSION": session,
+        "TG_MESSAGE_ID": str(imp.message_id),
+        "TG_OFFSET": str(offset),
+        "TG_LIMIT": str(MTPROTO_SEGMENT),
+    }
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "videos.mtproto_fetch"],
+            cwd=str(settings.BASE_DIR), env=env, stdout=subprocess.PIPE, stderr=err,
+        )
+        got = 0
+        try:
+            while True:
+                chunk = proc.stdout.read(READ_SIZE)
+                if not chunk:
+                    break
+                writer.write(chunk)
+                got += len(chunk)
+                on_progress(got)
+            code = proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if code == 3:
+            raise ImportError_("Xabar topilmadi yoki o'chirilgan — videoni botga qayta yuboring.")
+        if code != 0:
+            err.seek(0)
+            tail = err.read()[-600:].decode("utf-8", "replace").strip()
+            raise ImportError_(f"Telegram'dan yuklab bo'lmadi: {tail or f'kod {code}'}")
+        return got
+
+
+def _mtproto_session():
+    """Avtorizatsiya qilingan bot sessiyasi (bazada saqlanadi: har safar login cheklovga olib keladi)."""
     cfg = NotificationSettings.load()
-
-    def save_session(value):
-        if value and value != cfg.mtproto_session:
-            # Bot har safar qayta login qilsa Telegram cheklov qo'yadi — sessiyani saqlaymiz.
-            NotificationSettings.objects.filter(pk=cfg.pk).update(mtproto_session=value)
-            cfg.mtproto_session = value
-
-    return asyncio.run(_mtproto(imp, writer, progress, cfg.mtproto_session, save_session))
+    session = asyncio.run(_mtproto_login(cfg.mtproto_session))
+    if session and session != cfg.mtproto_session:
+        NotificationSettings.objects.filter(pk=cfg.pk).update(mtproto_session=session)
+    return session
 
 
-async def _mtproto(imp, writer, progress, session, save_session):
+async def _mtproto_login(session):
     from telethon import TelegramClient
     from telethon.sessions import StringSession
 
@@ -516,17 +572,7 @@ async def _mtproto(imp, writer, progress, session, save_session):
     )
     await client.start(bot_token=settings.TELEGRAM_BOT_TOKEN)
     try:
-        await asyncio.to_thread(save_session, client.session.save())
-        # Botning shaxsiy chatidagi xabar: Bot API message_id = MTProto id (peer shart emas).
-        message = await client.get_messages(None, ids=imp.message_id)
-        if message is None or not message.media:
-            raise ImportError_("Xabar topilmadi yoki o'chirilgan — videoni botga qayta yuboring.")
-        done = 0
-        async for chunk in client.iter_download(message.media, request_size=512 * 1024):
-            await asyncio.to_thread(writer.write, bytes(chunk))
-            done += len(chunk)
-            await asyncio.to_thread(progress, done)
-        return done
+        return client.session.save()
     finally:
         await client.disconnect()
 

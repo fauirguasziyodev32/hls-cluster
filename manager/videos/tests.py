@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from datetime import timedelta
 from unittest import skipUnless
@@ -2755,47 +2756,90 @@ class KinoImportTests(TestCase):
 
 
 @override_settings(TG_API_ID="12345", TG_API_HASH="h" * 32, TELEGRAM_BOT_TOKEN="1:x")
-class KinoMtprotoTests(TransactionTestCase):
-    """Katta fayl yo'li: async ichida ORM chaqirilmasligi (SynchronousOnlyOperation)."""
+class KinoMtprotoTests(TestCase):
+    """Katta fayl: har ~100 MB alohida yordamchi jarayonda yuklanadi (Telethon xotirani qaytarmaydi).
 
-    def test_download_mtproto_saves_session_and_streams(self):
+    Haqiqiy videos.mtproto_fetch jarayoni ishga tushiriladi, faqat telethon soxta paket bilan almashtiriladi.
+    """
+
+    FAKE_TELETHON = """
+import os
+PAYLOAD = bytes(range(256)) * (2621440 // 256)   # 2.5 MB
+
+class _Msg:
+    media = "MEDIA"
+
+class TelegramClient:
+    def __init__(self, session, api_id, api_hash, **kw):
+        self.session = session
+    async def connect(self):
+        pass
+    async def is_user_authorized(self):
+        return self.session.value == "S"
+    async def get_messages(self, peer, ids=None):
+        return _Msg() if ids == 5 else None
+    async def iter_download(self, media, offset=0, limit=None, request_size=0):
+        end = len(PAYLOAD) if limit is None else min(len(PAYLOAD), offset + limit * request_size)
+        for i in range(offset, end, request_size):
+            yield PAYLOAD[i:min(i + request_size, end)]
+    async def disconnect(self):
+        pass
+"""
+    FAKE_SESSIONS = """
+class StringSession:
+    def __init__(self, value=None):
+        self.value = value
+"""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "telethon").mkdir()
+        (tmp / "telethon" / "__init__.py").write_text(self.FAKE_TELETHON)
+        (tmp / "telethon" / "sessions.py").write_text(self.FAKE_SESSIONS)
+        env = patch.dict(os.environ, {"PYTHONPATH": str(tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_downloads_in_segments_through_subprocess(self):
         from videos import kino_import
-        from videos.models import NotificationSettings
 
-        class FakeSession:
-            def save(self):
-                return "SESSION-1"
-
-        class FakeClient:
-            def __init__(self, *a, **k):
-                self.session = FakeSession()
-
-            async def start(self, bot_token=None):
-                return self
-
-            async def get_messages(self, peer, ids=None):
-                return MagicMock(media="MEDIA")
-
-            async def iter_download(self, media, request_size=0):
-                for _ in range(3):
-                    yield b"x" * 10
-
-            async def disconnect(self):
-                pass
-
+        payload = bytes(range(256)) * (2621440 // 256)
         written, seen = [], []
-        writer = MagicMock(write=lambda c: written.append(c))
-        imp = MagicMock(message_id=5)
+        writer = MagicMock(write=lambda c: written.append(bytes(c)))
+        imp = MagicMock(message_id=5, file_size=len(payload))
+        with patch.object(kino_import, "MTPROTO_SEGMENT", 1024 * 1024), patch.object(
+            kino_import, "_mtproto_session", return_value="S"
+        ):
+            size = kino_import._download_mtproto(imp, writer, seen.append)
+        self.assertEqual(size, len(payload))
+        self.assertEqual(b"".join(written), payload)
+        self.assertEqual(seen[-1], len(payload))
+        self.assertEqual(seen, sorted(seen))  # progress umumiy hajm bo'yicha o'sib boradi
 
-        def progress(done):  # haqiqiy progress kabi bazaga murojaat qiladi
-            NotificationSettings.load()
-            seen.append(done)
+    def test_missing_message_and_bad_session(self):
+        from videos import kino_import
 
-        with patch("telethon.TelegramClient", FakeClient):
-            size = kino_import._download_mtproto(imp, writer, progress)
-        self.assertEqual(size, 30)
-        self.assertEqual(seen, [10, 20, 30])
-        self.assertEqual(NotificationSettings.load().mtproto_session, "SESSION-1")
+        writer = MagicMock()
+        with patch.object(kino_import, "_mtproto_session", return_value="S"):
+            with self.assertRaisesRegex(kino_import.ImportError_, "Xabar topilmadi"):
+                kino_import._download_mtproto(MagicMock(message_id=99, file_size=10), writer, lambda n: None)
+        with patch.object(kino_import, "_mtproto_session", return_value="yomon"):
+            with self.assertRaisesRegex(kino_import.ImportError_, "avtorizatsiya"):
+                kino_import._download_mtproto(MagicMock(message_id=5, file_size=10), writer, lambda n: None)
+
+    def test_cancel_kills_helper(self):
+        from videos import kino_import
+
+        def progress(done):
+            raise kino_import.ImportError_("Admin bekor qildi.")
+
+        with patch.object(kino_import, "_mtproto_session", return_value="S"):
+            with self.assertRaisesRegex(kino_import.ImportError_, "bekor"):
+                kino_import._download_mtproto(MagicMock(message_id=5, file_size=10), MagicMock(), progress)
 
 
 class ScheduleMinutesTests(TestCase):
