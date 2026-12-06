@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import api, catalog_api, mobile_api, music_api, site_pages, stt_mobile_api, views, worker_api
+from . import api, catalog_api, mobile_api, music_api, site_pages, stt_crowd_api, stt_mobile_api, views, worker_api
 
 urlpatterns = [
     path("api/v2/session/", mobile_api.api_session, name="mobile-session"),
@@ -36,6 +36,14 @@ urlpatterns = [
     path("api/v2/stt/results/", stt_mobile_api.api_results, name="mobile-stt-results"),
     path("api/v2/stt/results/<int:pk>/", stt_mobile_api.api_result_detail, name="mobile-stt-result"),
     path("api/v2/stt/results/<int:pk>/resend/", stt_mobile_api.api_result_resend, name="mobile-stt-resend"),
+    path("api/v2/stt/me/", stt_crowd_api.api_me, name="mobile-stt-me"),
+    path("api/v2/stt/consent/", stt_crowd_api.api_consent, name="mobile-stt-consent"),
+    path("api/v2/stt/review/next/", stt_crowd_api.api_review_next, name="mobile-stt-review-next"),
+    path("api/v2/stt/review/<str:sid>/", stt_crowd_api.api_review_answer, name="mobile-stt-review-answer"),
+    path("api/v2/stt/read/next/", stt_crowd_api.api_read_next, name="mobile-stt-read-next"),
+    path("api/v2/stt/read/<str:pid>/", stt_crowd_api.api_read_upload, name="mobile-stt-read-upload"),
+    path("api/v2/stt/read/<str:pid>/skip/", stt_crowd_api.api_read_skip, name="mobile-stt-read-skip"),
+    path("api/v2/stt/prompts/", stt_crowd_api.api_prompts, name="mobile-stt-prompts"),
     path("api/v2/feed/", mobile_api.api_feed, name="mobile-feed"),
     path("api/v2/categories/", catalog_api.api_categories, name="mobile-categories"),
     path("api/v2/categories/<int:category_id>/", catalog_api.api_category_detail, name="mobile-category-detail"),

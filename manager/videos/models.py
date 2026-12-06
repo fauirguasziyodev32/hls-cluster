@@ -45,6 +45,8 @@ class AppUser(models.Model):
     avatar_updated_at = models.DateTimeField(null=True, blank=True)
     # Ilovada kategoriyalarni qo'shish/o'zgartirish huquqi (Django admin'dan yoqiladi).
     is_admin = models.BooleanField("Ilova admini", default=False)
+    # STT "ovoz bilan yordam" bo'limidan chetlatilgan (spam). Django admin'dan yoqiladi.
+    stt_blocked = models.BooleanField("STT'dan chetlatilgan", default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -804,3 +806,46 @@ class SttSubmission(models.Model):
     @property
     def segment_total(self):
         return self.approved_count + self.rejected_count + self.pending_count
+
+
+class SttConsent(models.Model):
+    """Ilova foydalanuvchisining ovozini STT dataset'iga berishga roziligi (o'qib berish uchun shart)."""
+
+    user = models.OneToOneField(AppUser, on_delete=models.CASCADE, related_name="stt_consent")
+    agreed_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def active(self):
+        return self.revoked_at is None
+
+    def __str__(self):
+        return f"{self.user} — {'rozi' if self.active else 'qaytarib olgan'}"
+
+
+class SttCrowdAction(models.Model):
+    """Ilovadagi har bir tekshirish javobi, o'qilgan gap va qo'shilgan gaplar jurnali."""
+
+    KIND = (
+        ("review", "Tekshirish"),
+        ("read", "O'qib berish"),
+        ("read_skip", "Gapni o'tkazish"),
+        ("prompts", "Gap qo'shish"),
+        ("consent", "Rozilik"),
+    )
+
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name="stt_actions")
+    kind = models.CharField(max_length=16, choices=KIND)
+    ref = models.CharField("Bo'lak / gap ID", max_length=32, blank=True)
+    action = models.CharField(max_length=16, blank=True)
+    text = models.TextField(blank=True)
+    result = models.CharField(max_length=32, blank=True)
+    seconds = models.FloatField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["user", "created_at"])]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.ref} {self.result}"

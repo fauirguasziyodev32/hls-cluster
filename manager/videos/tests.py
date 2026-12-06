@@ -3102,3 +3102,132 @@ class SttDatasetTests(TestCase):
         deleted = self.client.delete(f"/api/v2/stt/results/{sub.pk}/", **auth)
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json()["result"]["status"]["code"], "deleted")
+
+
+@override_settings(STT_DATASET_API_KEY="test-key", STT_DATASET_URL="https://stt.example/dataset")
+class SttCrowdApiTests(TestCase):
+    def setUp(self):
+        self.user = AppUser.objects.create(first_name="Ali", email="ali@example.com", phone="+998901234567")
+        self.token = f"tok-{self.user.pk}"
+        AppUser.objects.filter(pk=self.user.pk).update(auth_token_hash=AppUser.hash_token(self.token))
+        self.auth = {"HTTP_AUTHORIZATION": f"Bearer {self.token}"}
+        self.remote = f"tomosha:{self.user.pk}"
+        p = patch("videos.stt_dataset.requests.request")
+        self.req = p.start()
+        self.addCleanup(p.stop)
+        s = patch("videos.stt_dataset.time.sleep")
+        s.start()
+        self.addCleanup(s.stop)
+
+    @staticmethod
+    def _resp(status=200, body=None):
+        r = MagicMock(status_code=status)
+        r.json.return_value = body if body is not None else {}
+        return r
+
+    def _consent(self):
+        from videos.models import SttConsent
+
+        SttConsent.objects.create(user=self.user, agreed_at=timezone.now())
+
+    def test_review_sets_user_and_trusted_on_backend(self):
+        self.req.return_value = self._resp(200, {"item": {"id": "o00001", "audio_url_m4a": "https://x/a.m4a"}, "left": 3})
+        nxt = self.client.get("/api/v2/stt/review/next/", **self.auth)
+        self.assertEqual(nxt.json()["item"]["id"], "o00001")
+        self.assertEqual(self.req.call_args.kwargs["params"], {"user": self.remote})
+        self.assertEqual(self.req.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
+
+        self.req.return_value = self._resp(200, {"result": "voted", "stats": {"reviewed": 1}})
+        body = {"action": "fix", "text": "salom", "user": "tomosha:hacker", "trusted": True}
+        resp = self.client.post("/api/v2/stt/review/o00001/", json.dumps(body), content_type="application/json", **self.auth)
+        self.assertEqual(resp.json()["result"], "voted")
+        sent = self.req.call_args.kwargs["json"]
+        self.assertEqual(sent, {"user": self.remote, "action": "fix", "text": "salom"})  # trusted yo'q, user — backenddan
+        self.assertTrue(self.req.call_args.args[1].endswith("/v1/review/o00001"))
+
+        AppUser.objects.filter(pk=self.user.pk).update(is_admin=True)
+        self.client.post("/api/v2/stt/review/o00002/", json.dumps({"action": "correct"}),
+                         content_type="application/json", **self.auth)
+        self.assertIs(self.req.call_args.kwargs["json"]["trusted"], True)
+        from videos.models import SttCrowdAction
+
+        self.assertEqual(SttCrowdAction.objects.filter(kind="review").count(), 2)
+
+    def test_errors_passed_through_and_server_down(self):
+        self.req.return_value = self._resp(409, {"error": "already_voted", "message": "bu bo'lakka allaqachon javob bergansiz"})
+        resp = self.client.post("/api/v2/stt/review/o1/", json.dumps({"action": "correct"}),
+                                content_type="application/json", **self.auth)
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.json()["message"], "bu bo'lakka allaqachon javob bergansiz")
+        self.req.return_value = self._resp(503)
+        down = self.client.get("/api/v2/stt/review/next/", **self.auth)
+        self.assertEqual(down.status_code, 502)
+        self.assertIn("vaqtincha", down.json()["message"])
+        bad = self.client.post("/api/v2/stt/review/o1/", json.dumps({"action": "fix"}),
+                               content_type="application/json", **self.auth)
+        self.assertEqual(bad.status_code, 400)
+
+    def test_read_requires_consent_and_uploads(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.assertEqual(self.client.get("/api/v2/stt/read/next/", **self.auth).json()["error"], "consent_required")
+        self.req.return_value = self._resp(200, {})
+        agree = self.client.post("/api/v2/stt/consent/", json.dumps({"agree": True}),
+                                 content_type="application/json", **self.auth)
+        self.assertTrue(agree.json()["agreed"])
+        self.req.return_value = self._resp(200, {"prompt": {"id": "p00001", "text": "Salom"}, "left": 9})
+        self.assertEqual(self.client.get("/api/v2/stt/read/next/?tag=1som", **self.auth).json()["prompt"]["id"], "p00001")
+        self.assertEqual(self.req.call_args.kwargs["params"], {"user": self.remote, "tag": "1som"})
+
+        self.req.return_value = self._resp(201, {"id": "o00009", "sec": 2.5, "stats": {}})
+        audio = SimpleUploadedFile("rec.m4a", b"fake-audio", content_type="audio/mp4")
+        up = self.client.post("/api/v2/stt/read/p00001/", {"audio": audio}, **self.auth)
+        self.assertEqual(up.status_code, 201, up.content)
+        kw = self.req.call_args.kwargs
+        self.assertEqual(kw["data"]["user"], self.remote)
+        self.assertEqual(kw["data"]["user_name"], "Ali")
+        self.assertNotIn("ali@example.com", json.dumps(kw["data"]))
+        self.assertEqual((kw["files"]["audio"][0], kw["files"]["audio"][2]), ("rec.m4a", "audio/mp4"))
+        big = SimpleUploadedFile("big.m4a", b"x" * (5 * 1024 * 1024 + 1), content_type="audio/mp4")
+        self.assertEqual(self.client.post("/api/v2/stt/read/p00001/", {"audio": big}, **self.auth).status_code, 413)
+
+    def test_rate_limit_and_block(self):
+        from videos.models import SttCrowdAction
+
+        SttCrowdAction.objects.bulk_create(SttCrowdAction(user=self.user, kind="review") for _ in range(30))
+        resp = self.client.post("/api/v2/stt/review/o1/", json.dumps({"action": "correct"}),
+                                content_type="application/json", **self.auth)
+        self.assertEqual(resp.status_code, 429)
+        self.req.assert_not_called()
+        AppUser.objects.filter(pk=self.user.pk).update(stt_blocked=True)
+        self.assertEqual(self.client.get("/api/v2/stt/review/next/", **self.auth).status_code, 403)
+
+    def test_revoke_consent_and_account_delete_remove_remote_data(self):
+        self._consent()
+        self.req.return_value = self._resp(200, {"deleted_recordings": 4})
+        resp = self.client.post("/api/v2/stt/consent/", json.dumps({"agree": False}),
+                                content_type="application/json", **self.auth)
+        self.assertEqual(resp.json()["deleted_recordings"], 4)
+        self.assertEqual(self.req.call_args.args[:2], ("DELETE", f"https://stt.example/dataset/v1/users/{self.remote}"))
+        self.req.reset_mock()
+        pk = self.user.pk
+        with patch("videos.stt_crowd_api.threading.Thread") as thread:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.user.delete()
+        thread.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs["args"], (pk,))
+
+    def test_prompts_and_me(self):
+        self.req.return_value = self._resp(200, {"added": 2, "total": 1002})
+        resp = self.client.post("/api/v2/stt/prompts/", json.dumps({"texts": "Birinchi gap.\n\n  Ikkinchi   gap. "}),
+                                content_type="application/json", **self.auth)
+        self.assertEqual(resp.json()["added"], 2)
+        self.assertEqual(self.req.call_args.kwargs["json"], {"texts": ["Birinchi gap.", "Ikkinchi gap."], "tag": "umumiy"})
+        with self.settings(STT_APP_ALL_USERS=False):
+            denied = self.client.post("/api/v2/stt/prompts/", json.dumps({"texts": ["a b"]}),
+                                      content_type="application/json", **self.auth)
+            self.assertEqual(denied.status_code, 403)
+        self.req.return_value = self._resp(200, {"review_queue": 5, "user": {"reviewed": 3}})
+        me = self.client.get("/api/v2/stt/me/", **self.auth).json()
+        self.assertEqual(me["user"]["reviewed"], 3)
+        self.assertFalse(me["consent"]["agreed"])

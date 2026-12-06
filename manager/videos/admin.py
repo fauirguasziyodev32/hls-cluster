@@ -12,6 +12,8 @@ from django.utils.html import format_html
 from . import cronjob_service, notify, pa, pa_provisioner, r2, services, stt_dataset  # noqa: F401 — signallar
 from .models import (
     Account,
+    SttConsent,
+    SttCrowdAction,
     SttSubmission,
     AppUser,
     AutoProvisionSettings,
@@ -604,11 +606,11 @@ class AppUserAdmin(admin.ModelAdmin):
     """Ilova foydalanuvchilari. "Ilova admini" yoqilsa, u ilovaning o'zida
     kategoriyalarni qo'shishi, tahrirlashi va o'chirishi mumkin."""
 
-    list_display = ["__str__", "email", "email_verified", "is_admin", "created_at"]
-    list_filter = ["is_admin", "email_verified"]
-    list_editable = ["is_admin"]
+    list_display = ["__str__", "email", "email_verified", "is_admin", "stt_blocked", "created_at"]
+    list_filter = ["is_admin", "email_verified", "stt_blocked"]
+    list_editable = ["is_admin", "stt_blocked"]
     search_fields = ["email", "first_name", "last_name", "phone"]
-    fields = ["first_name", "last_name", "email", "email_verified", "phone", "is_admin", "created_at"]
+    fields = ["first_name", "last_name", "email", "email_verified", "phone", "is_admin", "stt_blocked", "created_at"]
     readonly_fields = ["email", "email_verified", "created_at"]
 
     def has_add_permission(self, request):
@@ -653,3 +655,34 @@ class SttSubmissionAdmin(admin.ModelAdmin):
 
     def changelist_view(self, request, extra_context=None):
         return redirect("stt-dataset")
+
+
+@admin.register(SttCrowdAction)
+class SttCrowdActionAdmin(admin.ModelAdmin):
+    """Ilovadagi "Ovoz bilan yordam" jurnali: tekshirish javoblari, o'qilgan gaplar, qo'shilgan gaplar.
+    Spam qilgan foydalanuvchini "App users"da "STT'dan chetlatilgan" bilan to'xtating."""
+
+    list_display = ["created_at", "user", "kind", "ref", "action", "result", "seconds"]
+    list_filter = ["kind", "action"]
+    search_fields = ["ref", "text", "user__first_name", "user__email"]
+    date_hierarchy = "created_at"
+    list_select_related = ["user"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SttConsent)
+class SttConsentAdmin(admin.ModelAdmin):
+    list_display = ["user", "agreed_at", "revoked_at"]
+    list_filter = [("revoked_at", admin.EmptyFieldListFilter)]
+    list_select_related = ["user"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

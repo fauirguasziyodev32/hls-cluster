@@ -203,3 +203,28 @@ Token yaroqsiz bo'lsa `400` (401 emas — u sessiya yaroqsizligini bildiradi).
 | `GET /api/v2/following/` | `{"results": [channel + latest_video_at]}` — eng so'nggi video yuklagani birinchi |
 | `GET /api/v2/feed/?kind=all&following=1` | Obuna bo'lingan kanallar videolari |
 | `GET /api/v2/feed/?kind=all&owner=<user_id>` | Bitta kanal videolari |
+
+## STT: "Ovoz bilan yordam bering" (tekshirish va o'qib berish)
+
+Ma'lumot dataset serverida (stt.ziyodev.uz) saqlanadi. Backend faqat ko'prik: API kaliti, `user` (`tomosha:<user_id>`) va `trusted` (faqat ilova admini) ni o'zi qo'yadi, ilovadan kelganiga ishonmaydi. Email va telefon yuborilmaydi. Hamma endpoint `Authorization: Bearer <access_token>` talab qiladi.
+
+| So'rov | Javob |
+|---|---|
+| `GET /api/v2/stt/me/` | `{review_queue, prompts_total, prompts_done, recordings, recordings_approved, approved_minutes, tags, user: {reviewed, recorded, recorded_sec, skipped, recordings_approved, recordings_rejected}, consent: {agreed, agreed_at}, is_admin}` |
+| `POST /api/v2/stt/consent/` `{"agree": true\|false}` | `false` — rozilik qaytariladi, serverdagi yozuv va javoblar o'chiriladi: `{"agreed": false, "deleted_recordings": 4}` |
+| `GET /api/v2/stt/review/next/` | `{"item": {"id", "audio_url", "audio_url_m4a", "sec", "text", "origin", "question", "votes"} \| null, "left", "message"?}`. Bo'lak 10 daqiqa shu foydalanuvchiga band. Audio havolalari imzoli, 3 soat amal qiladi; iPhone — `audio_url_m4a`. |
+| `POST /api/v2/stt/review/{id}/` `{"action": "correct"\|"fix"\|"bad"\|"skip", "text"?}` | `{"result": "voted"\|"approved"\|"rejected"\|"disputed"\|"skipped"\|"already_done", "stats"}`. `fix` uchun `text` shart. |
+| `GET /api/v2/stt/read/next/?tag=` | `{"prompt": {"id", "text", "tag", "recorded"} \| null, "left", "message"?}` — rozilik kerak. |
+| `POST /api/v2/stt/read/{id}/` multipart `audio` | `201 {"id", "sec", "stats"}`. Istalgan format, ≤ 5 MB, 0.7–30 s. Rozilik kerak. |
+| `POST /api/v2/stt/read/{id}/skip/` | `{"result": "skipped"}` |
+| `POST /api/v2/stt/prompts/` `{"texts": [..] yoki "ko'p qatorli matn", "tag"?}` | `{"added", "total"}` — ilova admini (yoki `STT_APP_ALL_USERS=1`). |
+
+Xatolar `{"error": code, "message": "o'zbekcha matn"}` — `message` ni foydalanuvchiga ko'rsating:
+
+- `403 consent_required` — o'qib berishdan oldin rozilik oynasini ko'rsating;
+- `403 blocked` — admin chetlatgan (`AppUser.stt_blocked`);
+- `409 already_voted` / `already_recorded`, `403 own_recording`, `422 no_speech` / `bad_length`, `413 too_large`;
+- `429 rate_limited` — minutiga 30 tadan ortiq javob/yozuv;
+- `502 unavailable` — dataset serveri javob bermadi.
+
+Har bir javob, yozuv va qo'shilgan gaplar `SttCrowdAction` jurnalida saqlanadi (Django admin). Akkaunt o'chirilsa, serverdagi yozuvlari ham o'chiriladi.
