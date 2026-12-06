@@ -331,6 +331,21 @@ def ensure_worker():
         return True
 
 
+_resumed = False
+
+
+def resume_once():
+    """Server ishga tushgach birinchi so'rovda: qolib ketgan navbatni davom ettiradi (bir marta)."""
+    global _resumed
+    if _resumed:
+        return
+    _resumed = True
+    try:
+        ensure_worker()
+    except Exception:  # noqa: BLE001 — sayt ishlashiga xalaqit bermasin
+        traceback.print_exc()
+
+
 def _run_queue():
     last_ping = 0.0
     try:
